@@ -8,7 +8,7 @@
 
 import { MarkdownView, Modal, Notice, Plugin, TFile } from 'obsidian';
 import { type App } from 'obsidian';
-import { normalizePluginSettings } from './types';
+import { isPathExcluded, normalizePluginSettings } from './types';
 import {
   processNoteContent,
   type NoteIndexEntry,
@@ -57,11 +57,13 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
-  /** Whether a vault path lives under one of the excluded folder prefixes. */
+  /**
+   * Whether a vault path lives under one of the excluded folders.
+   * Segment-boundary matching (see `isPathExcluded`): excluding `Archive`
+   * never excludes `Archive2/…`.
+   */
   private isExcluded(path: string): boolean {
-    return this.settings.excludedFolders.some(
-      (folder) => folder !== '' && path.startsWith(folder)
-    );
+    return isPathExcluded(path, this.settings.excludedFolders);
   }
 
   /**
@@ -79,11 +81,15 @@ export default class BetterAutoLinkerPlugin extends Plugin {
   }
 
   /**
-   * Atomically rewrites one note through {@link Vault.process}.
-   * Returns the processing result, or `null` when reading failed.
+   * Atomically rewrites one note through {@link Vault.process} using the
+   * title index built once per command run (rebuilding it per file made
+   * vault runs quadratic). Returns the processing result, or `null` when
+   * reading failed.
    */
-  private async processFile(file: TFile): Promise<ProcessNoteResult | null> {
-    const entries = this.buildIndex();
+  private async processFile(
+    file: TFile,
+    entries: readonly NoteIndexEntry[]
+  ): Promise<ProcessNoteResult | null> {
     try {
       let result: ProcessNoteResult | null = null;
       await this.app.vault.process(file, (data: string): string => {
@@ -117,7 +123,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       return;
     }
 
-    const result = await this.processFile(view.file);
+    const result = await this.processFile(view.file, this.buildIndex());
     if (result === null) {
       new Notice('Auto Linker failed to read this note.');
     } else if (!result.changed) {
@@ -129,56 +135,117 @@ export default class BetterAutoLinkerPlugin extends Plugin {
 
   /** Opens the confirmation modal before any vault-wide rewrite. */
   private openVaultConfirmation(): void {
-    const files = this.app.vault
-      .getMarkdownFiles()
-      .filter((file) => !this.isExcluded(file.path));
+    const allFiles = this.app.vault.getMarkdownFiles();
+    const files = allFiles.filter((file) => !this.isExcluded(file.path));
 
     if (files.length === 0) {
       new Notice('No eligible notes found in the vault.');
       return;
     }
 
-    new VaultConfirmModal(this.app, files.length, () => {
-      void this.runVault(files);
-    }).open();
+    new VaultConfirmModal(
+      this.app,
+      files.length,
+      allFiles.length - files.length,
+      () => {
+        void this.runVault(files);
+      }
+    ).open();
   }
 
-  /** Processes every eligible note sequentially with a progress notice. */
+  /**
+   * Processes every eligible note sequentially with a progress notice.
+   * The title index is built once for the whole run. Clicking the
+   * progress notice cancels the run between files; the summary then
+   * reports where it stopped. Failed notes are named in the summary
+   * (first one shown) instead of hiding behind "see console" alone.
+   */
   private async runVault(files: readonly TFile[]): Promise<void> {
     const progress = new Notice('Auto-linking vault…', 0);
+    const entries = this.buildIndex();
     let totalLinks = 0;
     let touchedNotes = 0;
-    let failures = 0;
+    let processedNotes = 0;
+    let cancelled = false;
+    const failedPaths: string[] = [];
+
+    const requestCancel = (): void => {
+      cancelled = true;
+    };
+    // Listen on the OUTERMOST notice element: `noticeEl` is deprecated
+    // and points at the inner message element on current Obsidian, so a
+    // click on the visible notice box does not reach a handler attached
+    // there (proven in the headless runtime capture: a click at
+    // "(1/402)" did not stop the run). `containerEl` (1.8.7+) wraps the
+    // message element and receives bubbled clicks from both.
+    const cancelTargets = new Set<HTMLElement>();
+    if (progress.containerEl) {
+      cancelTargets.add(progress.containerEl);
+    }
+    if (progress.noticeEl) {
+      cancelTargets.add(progress.noticeEl);
+    }
+    for (const target of cancelTargets) {
+      target.addEventListener('click', requestCancel);
+    }
 
     try {
       for (const [index, file] of files.entries()) {
+        if (cancelled) {
+          break;
+        }
         progress.setMessage(
           `Auto-linking vault… (${index + 1}/${files.length})`
         );
-        const result = await this.processFile(file);
+        const result = await this.processFile(file, entries);
+        processedNotes += 1;
         if (result === null) {
-          failures += 1;
+          failedPaths.push(file.path);
         } else if (result.changed) {
           touchedNotes += 1;
           totalLinks += result.linksCreated;
         }
       }
     } finally {
+      for (const target of cancelTargets) {
+        target.removeEventListener('click', requestCancel);
+      }
       progress.hide();
     }
 
-    const summary = `Auto-linked ${totalLinks} occurrence(s) in ${touchedNotes} note(s).`;
-    new Notice(
-      failures > 0 ? `${summary} ${failures} error(s), see console.` : summary
-    );
+    const stoppedPrefix =
+      cancelled && processedNotes < files.length
+        ? `Stopped after ${processedNotes}/${files.length} note(s). `
+        : '';
+    const summary =
+      `${stoppedPrefix}Auto-linked ${totalLinks} occurrence(s) ` +
+      `in ${touchedNotes} note(s).`;
+    if (failedPaths.length > 0) {
+      const firstFailed = failedPaths[0] ?? 'unknown note';
+      // Sticky (timeout 0): an error must persist at the point of failure,
+      // not vanish with a timed toast. Full list stays in the console.
+      new Notice(
+        `${summary} ${failedPaths.length} note(s) failed ` +
+          `(first: ${firstFailed}) — see console for the full list.`,
+        0
+      );
+    } else {
+      new Notice(summary);
+    }
   }
 }
 
-/** Simple confirm/cancel dialog guarding the destructive vault-wide run. */
+/**
+ * Simple confirm/cancel dialog guarding the destructive vault-wide run.
+ * Button order is deliberate: Cancel is created first (and receives the
+ * initial focus), so Enter can never trigger the destructive action by
+ * default. Verified in the rendered audit capture (2026-12-14).
+ */
 class VaultConfirmModal extends Modal {
   constructor(
     app: App,
     private readonly noteCount: number,
+    private readonly excludedCount: number,
     private readonly onConfirm: () => void
   ) {
     super(app);
@@ -188,11 +255,21 @@ class VaultConfirmModal extends Modal {
     this.contentEl.createEl('h2', { text: 'Auto-link entire vault?' });
     this.contentEl.createEl('p', {
       text:
-        `${this.noteCount} notes will be scanned and matching titles converted ` +
-        'into links. Code blocks, existing links and frontmatter are never touched.',
+        `${this.noteCount} eligible notes will be scanned and matching ` +
+        'titles converted into links. Code blocks, existing links and ' +
+        'frontmatter are never touched.' +
+        (this.excludedCount > 0
+          ? ` ${this.excludedCount} note(s) in excluded folders will be skipped.`
+          : ''),
     });
     this.contentEl.createEl('p', {
-      text: 'You can undo per-file with Ctrl+Z while a note stays open.',
+      text:
+        'Files are rewritten on disk. Only notes that stay open can be ' +
+        'undone with Ctrl+Z — take a backup (or commit to version ' +
+        'control) before running this on notes you cannot afford to lose.',
+    });
+    this.contentEl.createEl('p', {
+      text: 'Tip: click the progress notice to stop the run early.',
     });
 
     const buttons = this.contentEl.createDiv();

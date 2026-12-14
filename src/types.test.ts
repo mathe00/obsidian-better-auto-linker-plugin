@@ -1,7 +1,13 @@
 /** Tests for settings normalization, including legacy data.json migration. */
 
 import { describe, expect, it } from 'vitest';
-import { createDefaultSettings, normalizePluginSettings } from './types';
+import {
+  createDefaultSettings,
+  isPathExcluded,
+  normalizeExcludedFolders,
+  normalizePluginSettings,
+  parseExcludedFoldersText,
+} from './types';
 
 describe('normalizePluginSettings', () => {
   it('returns defaults for garbage input', () => {
@@ -41,6 +47,50 @@ describe('normalizePluginSettings', () => {
       excludedFolders: [' Archive ', '', 42, null],
     });
     expect(result.excludedFolders).toEqual(['Archive']);
+    const slashed = normalizePluginSettings({
+      excludedFolders: ['/Archive/', './Templates'],
+    });
+    expect(slashed.excludedFolders).toEqual(['Archive', 'Templates']);
+  });
+
+  it('normalizes excluded folder spellings (slashes, ./, trailing /)', () => {
+    expect(
+      normalizeExcludedFolders(['/Archive/', './Templates', ' Archive '])
+    ).toEqual(['Archive', 'Templates']);
+    expect(normalizeExcludedFolders(['Archive//', 'Archive'])).toEqual([
+      'Archive',
+    ]);
+    // Combined spellings a fixed-order strip loop would miss:
+    expect(normalizeExcludedFolders(['/./Archive'])).toEqual(['Archive']);
+    expect(normalizeExcludedFolders(['Templates//Sub'])).toEqual([
+      'Templates/Sub',
+    ]);
+    expect(normalizeExcludedFolders(['Templates/./Sub/'])).toEqual([
+      'Templates/Sub',
+    ]);
+    expect(normalizeExcludedFolders(['.'])).toEqual([]);
+    expect(normalizeExcludedFolders(['', '  ', '/'])).toEqual([]);
+    expect(normalizeExcludedFolders('Archive')).toEqual([]);
+    expect(normalizeExcludedFolders(undefined)).toEqual([]);
+  });
+
+  it('parses the textarea (one folder per line, blank lines dropped)', () => {
+    expect(
+      parseExcludedFoldersText('Archive\n\n Templates \n/Archive/')
+    ).toEqual(['Archive', 'Templates']);
+    expect(parseExcludedFoldersText('')).toEqual([]);
+  });
+
+  it('matches excluded folders on a path-segment boundary only', () => {
+    expect(isPathExcluded('Archive/Note.md', ['Archive'])).toBe(true);
+    expect(isPathExcluded('Archive', ['Archive'])).toBe(true);
+    expect(isPathExcluded('Archive2/Neighbour Note.md', ['Archive'])).toBe(
+      false
+    );
+    expect(isPathExcluded('Archive-old/Note.md', ['Archive'])).toBe(false);
+    expect(isPathExcluded('Archive/Note.md', ['/Archive/'])).toBe(true);
+    expect(isPathExcluded('Archive/Note.md', [])).toBe(false);
+    expect(isPathExcluded('Archive/Note.md', [''])).toBe(false);
   });
 
   it('migrates legacy v1 settings silently', () => {

@@ -39,6 +39,75 @@ export interface AutoLinkerSettings {
   excludedFolders: string[];
 }
 
+/**
+ * Normalizes one user-typed folder path segment-wise: split on `/`, trim
+ * each segment, drop empty and `.` segments, rejoin. This makes every
+ * natural spelling mean the same vault-relative folder — `Archive`,
+ * `/Archive`, `./Archive`, `Archive/`, `/./Archive`, `Templates//Sub`,
+ * `Templates/./Sub` — including combinations a fixed-order strip loop
+ * would miss. A lone `.` or `/` normalizes to the empty string.
+ */
+function normalizeExcludedFolder(folder: string): string {
+  return folder
+    .split('/')
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== '' && segment !== '.')
+    .join('/');
+}
+
+/**
+ * Normalizes an arbitrary excluded-folders value into a clean list:
+ * strings only, normalized via {@link normalizeExcludedFolder}, empties
+ * dropped, duplicates removed (first occurrence wins). Non-array input
+ * yields an empty list.
+ */
+export function normalizeExcludedFolders(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const folders: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      continue;
+    }
+    const normalized = normalizeExcludedFolder(item);
+    if (normalized === '' || seen.has(normalized)) {
+      continue;
+    }
+    seen.add(normalized);
+    folders.push(normalized);
+  }
+  return folders;
+}
+
+/**
+ * Parses the Excluded Folders textarea content (one folder per line)
+ * into the normalized list that gets persisted.
+ */
+export function parseExcludedFoldersText(text: string): string[] {
+  return normalizeExcludedFolders(text.split('\n'));
+}
+
+/**
+ * Whether a vault-relative path lives under one of the excluded folders.
+ * Matching is on a path-segment boundary: excluding `Archive` covers
+ * `Archive/Note.md` but NOT `Archive2/Note.md` or `Archive-old/Note.md`.
+ * Entries are normalized first, so `/Archive/` behaves like `Archive`.
+ */
+export function isPathExcluded(
+  path: string,
+  excludedFolders: readonly string[]
+): boolean {
+  return excludedFolders.some((folder) => {
+    const normalized = normalizeExcludedFolder(folder);
+    return (
+      normalized !== '' &&
+      (path === normalized || path.startsWith(`${normalized}/`))
+    );
+  });
+}
+
 /** Factory returning fresh defaults so callers never share mutable state. */
 export function createDefaultSettings(): AutoLinkerSettings {
   return {
@@ -88,10 +157,7 @@ export function normalizePluginSettings(saved: unknown): AutoLinkerSettings {
       defaults.skipSelfReferences
     ),
     excludedFolders: Array.isArray(foldersCandidate)
-      ? foldersCandidate
-          .filter((item): item is string => typeof item === 'string')
-          .map((folder) => folder.trim())
-          .filter((folder) => folder !== '')
+      ? normalizeExcludedFolders(foldersCandidate)
       : defaults.excludedFolders,
   };
 }
