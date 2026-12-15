@@ -311,6 +311,17 @@ describe('processNoteContent', () => {
       '---\nbetter-auto-linker: |\n  off\n---\nProject X here.'
     );
     expect(blockValue.optedOut).toBe(true);
+    // Consistently indented top-level keys still count (indent == the
+    // block's minimum key indent); a deeper lookalike under a col-0
+    // parent does not.
+    const indented = run(
+      '---\n title: x\n better-auto-linker: off\n---\nProject X here.'
+    );
+    expect(indented.optedOut).toBe(true);
+    const mixedIndent = run(
+      '---\ntitle: x\n better-auto-linker: off\n---\nProject X here.'
+    );
+    expect(mixedIndent.optedOut).toBe(false);
     // A multi-line scalar merely BEGINNING with "off" is not "off".
     const multiLine = run(
       '---\nbetter-auto-linker: |\n  off\n  words\n---\nProject X here.'

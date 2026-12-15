@@ -202,6 +202,10 @@ export function hasAutoLinkOptOut(frontmatter: string): boolean {
   // followed by more content is a different value).
   let blockScalarKeyIndent: number | null = null;
   let blockScalarValueLines: string[] | null = null;
+  // Minimum indent of any mapping key seen so far: the opt-out key only
+  // counts at the top level, i.e. at that minimum - a consistently
+  // indented frontmatter block still counts, a nested lookalike doesn't.
+  let minKeyIndent = Number.POSITIVE_INFINITY;
   const decideBlockScalar = (): boolean | null =>
     blockScalarValueLines === null
       ? null
@@ -228,16 +232,25 @@ export function hasAutoLinkOptOut(frontmatter: string): boolean {
     );
     if (blockScalar !== null) {
       blockScalarKeyIndent = (blockScalar[1] ?? '').length;
-      blockScalarValueLines = /^better-auto-linker\s*:/u.test(line) ? [] : null;
+      minKeyIndent = Math.min(minKeyIndent, blockScalarKeyIndent);
+      blockScalarValueLines =
+        /^better-auto-linker\s*:/u.test(line) &&
+        blockScalarKeyIndent === minKeyIndent
+          ? []
+          : null;
       continue;
     }
-    // Top-level keys only (column 0): a nested/indented lookalike key or
-    // block-scalar content line is not this note's opt-out property.
-    const match = /^better-auto-linker\s*:\s*(.+?)\s*$/.exec(line);
-    if (match === null) {
+    const keyMatch = /^(\s*)[\w.-]+\s*:/u.exec(line);
+    if (keyMatch !== null) {
+      minKeyIndent = Math.min(minKeyIndent, (keyMatch[1] ?? '').length);
+    }
+    // Top-level keys only (at the block's minimum key indent): a nested
+    // lookalike key is not this note's opt-out property.
+    const match = /^(\s*)better-auto-linker\s*:\s*(.+?)\s*$/.exec(line);
+    if (match === null || (match[1] ?? '').length !== minKeyIndent) {
       continue;
     }
-    let raw = (match[1] ?? '').trim();
+    let raw = (match[2] ?? '').trim();
     // YAML scalar forms: quoted values keep their quotes in a naive
     // token grab, and a trailing ` # comment` is not part of the value.
     if (raw.startsWith('"') || raw.startsWith("'")) {
