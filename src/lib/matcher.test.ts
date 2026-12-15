@@ -191,6 +191,27 @@ describe('prepareTitleIndex', () => {
     expect(prepared.ambiguousTerms).toEqual([]);
   });
 
+  it('matches spaceless-script titles inside continuous CJK text', () => {
+    const matches = match('机器学习很重要', ['机器学习']);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.matchedText).toBe('机器学习');
+    const subphrase = match('我爱机器学习和深度学习', ['机器学习', '深度学习']);
+    expect(subphrase.map((m) => m.title)).toEqual(['机器学习', '深度学习']);
+  });
+
+  it('blocks spaceless titles glued to spaced-script letters', () => {
+    expect(match('x机器学习', ['机器学习'])).toHaveLength(0);
+    expect(match('机器学习abc', ['机器学习'])).toHaveLength(0);
+  });
+
+  it('measures minimum length on the original term, not the folded form', () => {
+    // ß folds to "ss" (length 2) but is ONE character: min 2 must block it.
+    const matches = match('die Strasse ist lang', ['ß'], {
+      minimumTitleLength: 2,
+    });
+    expect(matches).toHaveLength(0);
+  });
+
   it('produces identical matches when reused as a prepared index', () => {
     const terms = [
       { term: 'Machine Learning', title: 'Machine Learning' },

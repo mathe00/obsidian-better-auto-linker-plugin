@@ -126,9 +126,13 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
    * whether the write succeeded.
    */
   private persistSettings(settings: AutoLinkerSettings): Promise<boolean> {
+    // Assign synchronously, before queueing: handlers build their next
+    // snapshot by spreading `plugin.settings`, so a queued-but-unassigned
+    // snapshot would let a later handler spread stale state and silently
+    // lost-update the earlier change.
+    const previous = this.plugin.settings;
+    this.plugin.settings = settings;
     const run = async (): Promise<boolean> => {
-      const previous = this.plugin.settings;
-      this.plugin.settings = settings;
       try {
         await this.plugin.saveSettings();
         return true;

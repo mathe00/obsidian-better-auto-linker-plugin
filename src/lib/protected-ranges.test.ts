@@ -149,6 +149,51 @@ describe('computeProtectedRanges', () => {
       ranges.some((range) => bodyPos >= range.start && bodyPos < range.end)
     ).toBe(false);
   });
+
+  it('does not close a long fence with a shorter fence line', () => {
+    const text = '````\n```\nProject X inside\n````\nout Project X';
+    expect(isProtected(text, text.indexOf('Project X'))).toBe(true);
+    expect(isProtected(text, text.lastIndexOf('Project X'))).toBe(false);
+  });
+
+  it('does not close a fence on an info-string line', () => {
+    const text = '```\ncode\n```md\nProject X still code\n```\nProject X out';
+    expect(isProtected(text, text.indexOf('Project X still'))).toBe(true);
+    expect(isProtected(text, text.lastIndexOf('Project X'))).toBe(false);
+  });
+
+  it('protects parenthesised bare URLs but trims prose closers', () => {
+    const wiki =
+      'see https://en.wikipedia.org/wiki/PC_Tools_(Central_Point_Software) end';
+    expect(isProtected(wiki, wiki.indexOf('Central_Point'))).toBe(true);
+    const prose = '(see https://example.com/Café)';
+    expect(isProtected(prose, prose.indexOf('Café'))).toBe(true);
+    expect(isProtected(prose, prose.lastIndexOf(')'))).toBe(false);
+  });
+
+  it('protects schemeless domain paths and accented file paths', () => {
+    const domain = 'mirror at github.com/user/repo today';
+    expect(isProtected(domain, domain.indexOf('repo'))).toBe(true);
+    const accented = 'open docs/café.md now';
+    expect(isProtected(accented, accented.indexOf('café'))).toBe(true);
+    expect(computeProtectedRanges('a yes/no question')).toEqual([]);
+  });
+
+  it('leaves footnote definition prose linkable', () => {
+    const text = 'claim[^1]\n\n[^1]: Meeting at noon with Café';
+    expect(isProtected(text, text.indexOf('Meeting'))).toBe(false);
+    expect(isProtected(text, text.indexOf('Café'))).toBe(false);
+    expect(isProtected(text, text.indexOf('[^1]'))).toBe(true);
+  });
+
+  it('protects indented code blocks but not paragraph continuations', () => {
+    const code =
+      'intro\n\n    Project X = 42\n    other_code()\n\nprose Project X';
+    expect(isProtected(code, code.indexOf('Project X ='))).toBe(true);
+    expect(isProtected(code, code.lastIndexOf('Project X'))).toBe(false);
+    const prose = 'some paragraph\n    Project X continues here';
+    expect(isProtected(prose, prose.indexOf('Project X'))).toBe(false);
+  });
 });
 
 describe('rangesIntersect', () => {

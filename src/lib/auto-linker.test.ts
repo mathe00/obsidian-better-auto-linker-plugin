@@ -4,7 +4,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { processNoteContent, type NoteIndexEntry } from './auto-linker';
+import {
+  captureSnapshotContent,
+  createSnapshotCollector,
+  discardSnapshotContent,
+  processNoteContent,
+  type NoteIndexEntry,
+} from './auto-linker';
 import { createDefaultSettings } from '../types';
 
 const INDEX: NoteIndexEntry[] = [
@@ -236,6 +242,66 @@ describe('processNoteContent', () => {
       sourcePath: 'B/Note.md',
     });
     expect(result.content).toBe('see the [Index](B/Index.md) page');
+  });
+
+  it('escapes the alias pipe when the match sits in a table row', () => {
+    const result = run('| project x | other |');
+    expect(result.content).toBe('| [[Project X\\|project x]] | other |');
+    const prose = run('project x and other prose');
+    expect(prose.content).toBe('[[Project X|project x]] and other prose');
+  });
+
+  it('qualifies wikilink targets when the basename is duplicated', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Index', path: 'A/Index.md' },
+      { title: 'Index', path: 'B/Index.md' },
+    ];
+    const result = processNoteContent({
+      content: 'see the index page',
+      entries,
+      settings: createDefaultSettings(),
+      sourcePath: 'B/Note.md',
+    });
+    expect(result.content).toBe('see the [[B/Index|index]] page');
+    expect(result.details[0]?.qualifiedTarget).toBe('B/Index');
+  });
+
+  it('uses the host markdownTargetFor resolver for markdown links', () => {
+    const result = processNoteContent({
+      content: 'Talk about Project X today.',
+      entries: INDEX,
+      settings: { ...createDefaultSettings(), linkType: 'markdown' },
+      sourcePath: 'Deep/Note.md',
+      markdownTargetFor: (entryPath) =>
+        entryPath === 'Work/Project X.md' ? 'Project X.md' : undefined,
+    });
+    expect(result.content).toBe(
+      'Talk about [Project X](Project%20X.md) today.'
+    );
+    expect(result.details[0]?.targetPath).toBe('Work/Project X.md');
+  });
+
+  it('parses quoted and commented opt-out YAML values', () => {
+    const quoted = run('---\nbetter-auto-linker: "off"\n---\nProject X here.');
+    expect(quoted.optedOut).toBe(true);
+    const commented = run(
+      '---\nbetter-auto-linker: off # keep private\n---\nProject X here.'
+    );
+    expect(commented.optedOut).toBe(true);
+    const single = run("---\nbetter-auto-linker: 'no'\n---\nProject X here.");
+    expect(single.optedOut).toBe(true);
+    const enabled = run('---\nbetter-auto-linker: on\n---\nProject X here.');
+    expect(enabled.optedOut).toBe(false);
+    expect(enabled.changed).toBe(true);
+  });
+
+  it('captures snapshots up to the cap and discards by path', () => {
+    const collector = createSnapshotCollector();
+    captureSnapshotContent(collector, 'A.md', 'hello');
+    expect(collector.contents.get('A.md')).toBe('hello');
+    discardSnapshotContent(collector, 'A.md');
+    expect(collector.contents.has('A.md')).toBe(false);
+    expect(collector.bytes).toBe(0);
   });
 
   it('skips heading lines when skipHeadings is on', () => {

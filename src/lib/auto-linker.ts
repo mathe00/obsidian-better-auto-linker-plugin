@@ -46,6 +46,18 @@ export interface ProcessNoteArgs {
    * created (preview selections).
    */
   readonly onlyTitles?: ReadonlySet<string> | undefined;
+  /**
+   * Optional markdown-target resolver (host-provided): converts the
+   * resolved entry path into the vault-preferred markdown target
+   * (shortest/relative/absolute, via `fileToLinktext`) for the note
+   * being processed. Return `undefined` to keep the entry path.
+   */
+  readonly markdownTargetFor?:
+    | ((
+        entryPath: string,
+        sourcePath: string | undefined
+      ) => string | undefined)
+    | undefined;
 }
 
 /** One created link, positioned in the full content (frontmatter included). */
@@ -58,6 +70,57 @@ export interface ProcessedMatchDetail {
   readonly start: number;
   /** End offset in the full content (exclusive). */
   readonly end: number;
+  /** Resolved vault-relative entry path (with `.md`), when known. */
+  readonly targetPath?: string | undefined;
+  /** Folder-qualified wikilink target for duplicate basenames. */
+  readonly qualifiedTarget?: string | undefined;
+  /** Whether the match sits on a table row (pipe must be escaped). */
+  readonly inTable: boolean;
+}
+
+/** Collects pre-run contents of changed notes so a run can be undone. */
+export interface SnapshotCollector {
+  readonly contents: Map<string, string>;
+  bytes: number;
+  truncated: boolean;
+}
+
+/** Hard cap on undo-snapshot memory (roughly 32 MiB of note text). */
+export const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
+
+/** Creates an empty undo-snapshot collector. */
+export function createSnapshotCollector(): SnapshotCollector {
+  return { contents: new Map<string, string>(), bytes: 0, truncated: false };
+}
+
+/** Stores one pre-run content in the collector, honoring the size cap. */
+export function captureSnapshotContent(
+  collector: SnapshotCollector,
+  path: string,
+  content: string
+): void {
+  if (collector.truncated) {
+    return;
+  }
+  const nextBytes = collector.bytes + content.length * 2;
+  if (nextBytes > SNAPSHOT_MAX_BYTES) {
+    collector.truncated = true;
+    return;
+  }
+  collector.bytes = nextBytes;
+  collector.contents.set(path, content);
+}
+
+/** Removes a captured entry (e.g. its write failed after capture). */
+export function discardSnapshotContent(
+  collector: SnapshotCollector,
+  path: string
+): void {
+  const removed = collector.contents.get(path);
+  if (removed !== undefined) {
+    collector.bytes -= removed.length * 2;
+    collector.contents.delete(path);
+  }
 }
 
 /** Result of processing one note. */
@@ -128,13 +191,32 @@ export function prepareIndexForEntries(
  */
 export function hasAutoLinkOptOut(frontmatter: string): boolean {
   for (const line of frontmatter.split('\n')) {
-    const match = /^\s*better-auto-linker\s*:\s*(\S+)\s*$/.exec(line);
-    if (match !== null) {
-      const value = (match[1] ?? '').toLowerCase();
-      return value === 'off' || value === 'false' || value === 'no';
+    const match = /^\s*better-auto-linker\s*:\s*(.+?)\s*$/.exec(line);
+    if (match === null) {
+      continue;
     }
+    let raw = (match[1] ?? '').trim();
+    // YAML scalar forms: quoted values keep their quotes in a naive
+    // token grab, and a trailing ` # comment` is not part of the value.
+    if (raw.startsWith('"') || raw.startsWith("'")) {
+      const quote = raw.charAt(0);
+      const closing = raw.indexOf(quote, 1);
+      raw = closing === -1 ? raw.slice(1) : raw.slice(1, closing);
+    } else {
+      raw = (raw.split(/\s+#/u)[0] ?? '').trim();
+    }
+    const value = raw.toLowerCase();
+    return value === 'off' || value === 'false' || value === 'no';
   }
   return false;
+}
+
+/** Whether the line containing `offset` carries an unescaped `|` (table row). */
+function lineHasUnescapedPipe(body: string, offset: number): boolean {
+  const lineStart = body.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+  const lineEnd = body.indexOf('\n', offset);
+  const line = body.slice(lineStart, lineEnd === -1 ? body.length : lineEnd);
+  return /(?<!\\)\|/u.test(line);
 }
 
 /** Vault folder of a path (`''` for notes at the vault root). */
@@ -228,9 +310,50 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
   // Rebuild the body around the kept matches.
   const parts: string[] = [];
   let cursor = 0;
+  const enrichedMatches: Array<{
+    readonly title: string;
+    readonly matchedText: string;
+    readonly start: number;
+    readonly end: number;
+    readonly targetPath: string | undefined;
+    readonly qualifiedTarget: string | undefined;
+    readonly inTable: boolean;
+  }> = [];
   for (const match of matches) {
+    const entryPath = resolvePath(match.title);
+    const duplicateCount = entriesByTitle.get(match.title)?.length ?? 0;
+    // Folder-qualify wikilink targets when the basename is ambiguous, so
+    // the same-folder resolution is actually materialized in the link.
+    const qualifiedTarget =
+      duplicateCount > 1 && entryPath !== undefined
+        ? entryPath.replace(/\.md$/iu, '')
+        : undefined;
+    const inTable = lineHasUnescapedPipe(body, match.start);
+    let effectivePath = entryPath;
+    if (
+      args.settings.linkType === 'markdown' &&
+      entryPath !== undefined &&
+      args.markdownTargetFor !== undefined
+    ) {
+      effectivePath =
+        args.markdownTargetFor(entryPath, args.sourcePath) ?? entryPath;
+    }
     parts.push(body.slice(cursor, match.start));
-    parts.push(buildLink(match, resolvePath(match.title), args.settings));
+    parts.push(
+      buildLink(match, effectivePath, args.settings, {
+        qualifiedTarget,
+        escapePipeForTable: inTable,
+      })
+    );
+    enrichedMatches.push({
+      title: match.title,
+      matchedText: match.matchedText,
+      start: match.start,
+      end: match.end,
+      targetPath: entryPath,
+      qualifiedTarget,
+      inTable,
+    });
     cursor = match.end;
   }
   parts.push(body.slice(cursor));
@@ -245,11 +368,14 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
     content: finalContent,
     changed: true,
     linksCreated: matches.length,
-    details: matches.map((match) => ({
+    details: enrichedMatches.map((match) => ({
       title: match.title,
       matchedText: match.matchedText,
       start: frontmatterLength + match.start,
       end: frontmatterLength + match.end,
+      targetPath: match.targetPath,
+      qualifiedTarget: match.qualifiedTarget,
+      inTable: match.inTable,
     })),
     optedOut: false,
   };

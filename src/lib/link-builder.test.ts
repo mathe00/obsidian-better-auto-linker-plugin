@@ -84,6 +84,40 @@ describe('buildLink', () => {
     expect(link).toBe('[Zettelkasten](Methods/Zettelkasten.md)');
   });
 
+  it('escapes the alias pipe for table rows', () => {
+    const link = buildLink(
+      makeMatch('Meeting', 'meeting'),
+      'Meeting.md',
+      createDefaultSettings(),
+      { escapePipeForTable: true }
+    );
+    expect(link).toBe('[[Meeting\\|meeting]]');
+  });
+
+  it('uses the qualified target for wikilinks when provided', () => {
+    const aliased = buildLink(
+      makeMatch('Index', 'index'),
+      'B/Index.md',
+      createDefaultSettings(),
+      { qualifiedTarget: 'B/Index' }
+    );
+    expect(aliased).toBe('[[B/Index|index]]');
+    const simple = buildLink(
+      makeMatch('Index', 'Index'),
+      'B/Index.md',
+      { ...createDefaultSettings(), linkType: 'simple-wikilink' as const },
+      { qualifiedTarget: 'B/Index' }
+    );
+    expect(simple).toBe('[[B/Index]]');
+    const collapsed = buildLink(
+      makeMatch('Index', 'Index'),
+      'B/Index.md',
+      createDefaultSettings(),
+      { qualifiedTarget: 'B/Index' }
+    );
+    expect(collapsed).toBe('[[B/Index]]');
+  });
+
   it('falls back to bare-title markdown target without a path', () => {
     const settings = {
       ...createDefaultSettings(),

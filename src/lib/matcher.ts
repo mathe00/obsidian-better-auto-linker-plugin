@@ -84,8 +84,54 @@ export interface PreparedTermPattern {
   readonly titleKey: string;
   /** Length of the normalized term (longest-first ordering). */
   readonly normalizedLength: number;
+  /**
+   * True when the term contains spaceless-script characters (Han,
+   * kana, Hangul, Thai, …): such terms match inside continuous text
+   * and are boundary-checked per candidate instead of by lookaround.
+   */
+  readonly spaceless: boolean;
   /** Global, case-insensitive pattern with Unicode boundaries. */
   readonly pattern: RegExp;
+}
+
+/** Scripts written without spaces between words. */
+const SPACELESS_SCRIPT_CHAR =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+/** Unicode replacement for `\b` character class (single char test). */
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+/**
+ * Boundary rule for spaceless-script terms: a neighbouring character
+ * invalidates the match only when it is a word character of a SPACED
+ * script glued directly to the term. Neighbouring spaceless-script
+ * characters are the normal continuous-text case and never invalidate -
+ * without this, a CJK title could essentially never match, since every
+ * following CJK character is a letter.
+ */
+function spacelessBoundaryOk(
+  layerText: string,
+  normStart: number,
+  normEnd: number
+): boolean {
+  const invalidates = (char: string): boolean =>
+    char !== '' && WORD_CHAR.test(char) && !SPACELESS_SCRIPT_CHAR.test(char);
+  // Last code point before the match (stepping over a surrogate pair).
+  let before = '';
+  if (normStart > 0) {
+    let index = normStart - 1;
+    const unit = layerText.charCodeAt(index);
+    if (unit >= 0xdc00 && unit <= 0xdfff && index > 0) {
+      index -= 1;
+    }
+    const codePoint = layerText.codePointAt(index);
+    before = codePoint === undefined ? '' : String.fromCodePoint(codePoint);
+  }
+  let after = '';
+  if (normEnd < layerText.length) {
+    const codePoint = layerText.codePointAt(normEnd);
+    after = codePoint === undefined ? '' : String.fromCodePoint(codePoint);
+  }
+  return !invalidates(before) && !invalidates(after);
 }
 
 /** Precompiled title index, built once and reused for every note of a run. */
@@ -172,7 +218,11 @@ export function prepareTitleIndex(
       continue;
     }
     const key = normalized.toLowerCase();
-    if (normalized.length < minimum || ignoredKeys.has(key)) {
+    // Minimum length counts code points of the ORIGINAL term (NFC, so
+    // composed/decomposed spellings agree): folding ß→ss must not let a
+    // one-character title pass a minimum of 2.
+    const termCodePoints = Array.from(term.normalize('NFC')).length;
+    if (termCodePoints < minimum || ignoredKeys.has(key)) {
       continue;
     }
     const claimedTitle = claimedTitleByKey.get(key);
@@ -184,14 +234,18 @@ export function prepareTitleIndex(
       continue;
     }
     claimedTitleByKey.set(key, title);
+    const spaceless = SPACELESS_SCRIPT_CHAR.test(normalized);
     patterns.push({
       term,
       title,
       key,
       titleKey: titleKey(title, options.ignoreAccents),
       normalizedLength: normalized.length,
+      spaceless,
       pattern: new RegExp(
-        `(?<!${WORD_CHARS_ONLY})${escapeRegExp(normalized)}(?!${WORD_CHARS_ONLY})`,
+        spaceless
+          ? escapeRegExp(normalized)
+          : `(?<!${WORD_CHARS_ONLY})${escapeRegExp(normalized)}(?!${WORD_CHARS_ONLY})`,
         'gui'
       ),
     });
@@ -260,6 +314,12 @@ export function findTitleMatches(
     for (const match of layer.text.matchAll(preparedPattern.pattern)) {
       const normStart = match.index;
       const normEnd = normStart + match[0].length;
+      if (
+        preparedPattern.spaceless &&
+        !spacelessBoundaryOk(layer.text, normStart, normEnd)
+      ) {
+        continue;
+      }
 
       // Map back through the index map; identity when accents matter.
       const start = options.ignoreAccents

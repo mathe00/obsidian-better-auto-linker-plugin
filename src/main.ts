@@ -6,34 +6,37 @@
  * modules under `lib/` and is unit-tested without mocks.
  */
 
-import { MarkdownView, Modal, Notice, Plugin, type TFile } from 'obsidian';
+import { MarkdownView, Modal, Notice, Plugin, TFile } from 'obsidian';
 import { type App } from 'obsidian';
-import { isPathExcluded, normalizePluginSettings } from './types';
 import {
+  isPathExcluded,
+  normalizePluginSettings,
+  type AutoLinkerSettings,
+} from './types';
+import {
+  captureSnapshotContent,
+  createSnapshotCollector,
+  discardSnapshotContent,
   prepareIndexForEntries,
   processNoteContent,
   type NoteIndexEntry,
   type ProcessNoteResult,
   type ProcessedMatchDetail,
+  type SnapshotCollector,
 } from './lib/auto-linker';
 import type { PreparedTitleIndex } from './lib/matcher';
+import { buildLink } from './lib/link-builder';
 import { AutoLinkerSettingTab } from './settings';
 
-/** Everything one command run needs: entries plus the compiled index. */
+/** Everything one command run needs, frozen at run start. */
 interface IndexBundle {
   readonly entries: readonly NoteIndexEntry[];
   readonly prepared: PreparedTitleIndex;
+  /** Settings snapshot: mid-run setting changes must not desync matching. */
+  readonly settings: AutoLinkerSettings;
+  /** Titles owned by more than one entry (duplicate basenames). */
+  readonly duplicateTitles: readonly string[];
 }
-
-/** Collects pre-run contents of changed notes so a run can be undone. */
-interface SnapshotCollector {
-  readonly contents: Map<string, string>;
-  bytes: number;
-  truncated: boolean;
-}
-
-/** Hard cap on undo-snapshot memory (roughly 32 MiB of note text). */
-const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
 
 /** One changed note found by a dry-run vault scan. */
 interface VaultPreviewRow {
@@ -58,6 +61,10 @@ export default class BetterAutoLinkerPlugin extends Plugin {
    * "Undo last auto-link run" command and is dropped on plugin unload.
    */
   private lastRunSnapshot: Map<string, string> | null = null;
+  /** Whether the stored snapshot was truncated by the size cap. */
+  private lastRunSnapshotTruncated = false;
+  /** Re-entrancy guard: at most one applying/scan run at a time. */
+  private activeRun = false;
 
   override async onload(): Promise<void> {
     this.settings = normalizePluginSettings(await this.loadData());
@@ -142,10 +149,64 @@ export default class BetterAutoLinkerPlugin extends Plugin {
   /** Builds entries + compiled index once for a whole command run. */
   private buildBundle(): IndexBundle {
     const entries = this.buildIndex();
+    const counts = new Map<string, number>();
+    for (const entry of entries) {
+      counts.set(entry.title, (counts.get(entry.title) ?? 0) + 1);
+    }
+    const duplicateTitles = [...counts.entries()]
+      .filter(([, count]) => count > 1)
+      .map(([title]) => title);
     return {
       entries,
       prepared: prepareIndexForEntries(entries, this.settings),
+      settings: {
+        ...this.settings,
+        excludedFolders: [...this.settings.excludedFolders],
+        ignoredTitles: [...this.settings.ignoredTitles],
+      },
+      duplicateTitles,
     };
+  }
+
+  /**
+   * Resolves a vault path to its file without `Vault.getFileByPath`
+   * (only available since Obsidian 1.5.7, beyond our 1.4.0 floor):
+   * `getAbstractFileByPath` (0.11.11+) plus an `instanceof` narrowing
+   * gives the same result on every supported version.
+   */
+  private findFile(path: string): TFile | null {
+    const abstract = this.app.vault.getAbstractFileByPath(path);
+    return abstract instanceof TFile ? abstract : null;
+  }
+
+  /**
+   * Markdown target resolver honoring the vault's own shortest/relative/
+   * absolute preference (via `fileToLinktext`), instead of always
+   * emitting the full vault-relative path.
+   */
+  private markdownTargetFor(
+    entryPath: string,
+    sourcePath: string | undefined
+  ): string | undefined {
+    const file = this.findFile(entryPath);
+    if (file === null) {
+      return undefined;
+    }
+    return this.app.metadataCache.fileToLinktext(file, sourcePath ?? '', false);
+  }
+
+  /** Begins a run if none is active; notices and returns false otherwise. */
+  private tryBeginRun(): boolean {
+    if (this.activeRun) {
+      new Notice('An auto-link run is already in progress.');
+      return false;
+    }
+    this.activeRun = true;
+    return true;
+  }
+
+  private endRun(): void {
+    this.activeRun = false;
   }
 
   /**
@@ -171,43 +232,32 @@ export default class BetterAutoLinkerPlugin extends Plugin {
           content: data,
           entries: bundle.entries,
           preparedIndex: bundle.prepared,
-          settings: this.settings,
+          settings: bundle.settings,
           selfTitle: file.basename,
           sourcePath: file.path,
           onlyTitles: options?.onlyTitles,
+          markdownTargetFor: (entryPath, sourcePath) =>
+            this.markdownTargetFor(entryPath, sourcePath),
         });
         const processed: ProcessNoteResult = result;
         if (processed.changed && options?.snapshot !== undefined) {
-          this.captureSnapshot(options.snapshot, file.path, data);
+          captureSnapshotContent(options.snapshot, file.path, data);
         }
         return processed.content;
       });
       return result;
     } catch (error) {
+      // The write failed after the callback captured a snapshot entry:
+      // drop it so undo never "restores" a file this run never changed.
+      if (options?.snapshot !== undefined) {
+        discardSnapshotContent(options.snapshot, file.path);
+      }
       console.error(
         `[better-auto-linker] Failed to process ${file.path}:`,
         error
       );
       return null;
     }
-  }
-
-  /** Stores one pre-run content in the collector, honoring the size cap. */
-  private captureSnapshot(
-    collector: SnapshotCollector,
-    path: string,
-    content: string
-  ): void {
-    if (collector.truncated) {
-      return;
-    }
-    const nextBytes = collector.bytes + content.length * 2;
-    if (nextBytes > SNAPSHOT_MAX_BYTES) {
-      collector.truncated = true;
-      return;
-    }
-    collector.bytes = nextBytes;
-    collector.contents.set(path, content);
   }
 
   /**
@@ -224,9 +274,11 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         content,
         entries: bundle.entries,
         preparedIndex: bundle.prepared,
-        settings: this.settings,
+        settings: bundle.settings,
         selfTitle: file.basename,
         sourcePath: file.path,
+        markdownTargetFor: (entryPath, sourcePath) =>
+          this.markdownTargetFor(entryPath, sourcePath),
       });
     } catch (error) {
       console.error(`[better-auto-linker] Failed to scan ${file.path}:`, error);
@@ -240,10 +292,12 @@ export default class BetterAutoLinkerPlugin extends Plugin {
    */
   private storeSnapshot(collector: SnapshotCollector): boolean {
     if (collector.contents.size === 0) {
-      this.lastRunSnapshot = null;
+      // A run that changed nothing must not destroy the previous run's
+      // undo state - the snapshot always describes the last CHANGING run.
       return false;
     }
     this.lastRunSnapshot = collector.contents;
+    this.lastRunSnapshotTruncated = collector.truncated;
     return true;
   }
 
@@ -320,9 +374,15 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       await this.applyActiveNote(activeFile, bundle, undefined);
       return;
     }
-    new ActiveNotePreviewModal(this.app, dry.details, (selected) => {
-      void this.applyActiveNote(activeFile, bundle, selected);
-    }).open();
+    new ActiveNotePreviewModal(
+      this.app,
+      dry.details,
+      bundle.settings,
+      bundle.duplicateTitles,
+      (selected) => {
+        void this.applyActiveNote(activeFile, bundle, selected);
+      }
+    ).open();
   }
 
   /** Applies an active-note run (with optional per-title selection). */
@@ -331,28 +391,34 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     bundle: IndexBundle,
     onlyTitles: ReadonlySet<string> | undefined
   ): Promise<void> {
-    const collector: SnapshotCollector = {
-      contents: new Map<string, string>(),
-      bytes: 0,
-      truncated: false,
-    };
-    const result = await this.processFile(file, bundle, {
-      snapshot: collector,
-      onlyTitles,
-    });
-    if (result === null) {
-      new Notice('Auto Linker failed to read this note.');
+    if (!this.tryBeginRun()) {
       return;
     }
-    if (!result.changed) {
-      new Notice('No new links found.');
-      return;
+    try {
+      const collector = createSnapshotCollector();
+      const result = await this.processFile(file, bundle, {
+        snapshot: collector,
+        onlyTitles,
+      });
+      if (result === null) {
+        new Notice('Auto Linker failed to read this note.');
+        return;
+      }
+      if (!result.changed) {
+        new Notice('No new links found.');
+        return;
+      }
+      const stored = this.storeSnapshot(collector);
+      new Notice(
+        `${result.linksCreated} link(s) created.` +
+          (stored ? ' Use "Undo last auto-link run" to revert.' : '') +
+          (collector.truncated
+            ? ' (Undo snapshot incomplete: note exceeded the size cap.)'
+            : '')
+      );
+    } finally {
+      this.endRun();
     }
-    const stored = this.storeSnapshot(collector);
-    new Notice(
-      `${result.linksCreated} link(s) created.` +
-        (stored ? ' Use "Undo last auto-link run" to revert.' : '')
-    );
   }
 
   /**
@@ -403,6 +469,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         optedOutCount: preview.optedOutCount,
         failedCount: preview.failedCount,
         ambiguousTerms: bundle.prepared.ambiguousTerms,
+        duplicateTitles: bundle.duplicateTitles,
       },
       (selectedFiles) => {
         void this.runVaultApply(selectedFiles, bundle);
@@ -415,6 +482,24 @@ export default class BetterAutoLinkerPlugin extends Plugin {
    * the user cancelled the scan (a notice explains where it stopped).
    */
   private async scanVault(
+    files: readonly TFile[],
+    bundle: IndexBundle
+  ): Promise<{
+    readonly rows: VaultPreviewRow[];
+    readonly optedOutCount: number;
+    readonly failedCount: number;
+  } | null> {
+    if (!this.tryBeginRun()) {
+      return null;
+    }
+    try {
+      return await this.scanVaultUnlocked(files, bundle);
+    } finally {
+      this.endRun();
+    }
+  }
+
+  private async scanVaultUnlocked(
     files: readonly TFile[],
     bundle: IndexBundle
   ): Promise<{
@@ -478,13 +563,23 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       new Notice('No notes selected — nothing applied.');
       return;
     }
+    if (!this.tryBeginRun()) {
+      return;
+    }
+    try {
+      await this.runVaultApplyUnlocked(files, bundle);
+    } finally {
+      this.endRun();
+    }
+  }
+
+  private async runVaultApplyUnlocked(
+    files: readonly TFile[],
+    bundle: IndexBundle
+  ): Promise<void> {
     const progress = new Notice('Auto-linking vault…', 0);
     const watcher = this.watchNoticeCancel(progress);
-    const collector: SnapshotCollector = {
-      contents: new Map<string, string>(),
-      bytes: 0,
-      truncated: false,
-    };
+    const collector = createSnapshotCollector();
     const failedPaths: string[] = [];
     let totalLinks = 0;
     let touchedNotes = 0;
@@ -550,9 +645,14 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       );
       return;
     }
-    new UndoConfirmModal(this.app, snapshot.size, () => {
-      void this.runUndo();
-    }).open();
+    new UndoConfirmModal(
+      this.app,
+      snapshot.size,
+      this.lastRunSnapshotTruncated,
+      () => {
+        void this.runUndo();
+      }
+    ).open();
   }
 
   /**
@@ -561,6 +661,17 @@ export default class BetterAutoLinkerPlugin extends Plugin {
    * snapshot; failures stay queued for a retry and are named.
    */
   private async runUndo(): Promise<void> {
+    if (!this.tryBeginRun()) {
+      return;
+    }
+    try {
+      await this.runUndoUnlocked();
+    } finally {
+      this.endRun();
+    }
+  }
+
+  private async runUndoUnlocked(): Promise<void> {
     const snapshot = this.lastRunSnapshot;
     if (snapshot === null || snapshot.size === 0) {
       return;
@@ -574,7 +685,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         progress.setMessage(
           `Undoing last auto-link run… (${restored + failedPaths.length}/${total})`
         );
-        const file = this.app.vault.getFileByPath(path);
+        const file = this.findFile(path);
         if (file === null) {
           failedPaths.push(path);
           continue;
@@ -596,6 +707,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     }
     if (snapshot.size === 0) {
       this.lastRunSnapshot = null;
+      this.lastRunSnapshotTruncated = false;
     }
     const summary = `Restored ${restored} note(s) to their pre-run state.`;
     if (failedPaths.length > 0) {
@@ -732,27 +844,54 @@ class ActiveNotePreviewModal extends Modal {
     readonly title: string;
     readonly count: number;
     readonly sample: string;
+    readonly example: string;
   }>;
   private readonly checkboxes: HTMLInputElement[] = [];
+  private readonly duplicateTitles: ReadonlySet<string>;
 
   constructor(
     app: App,
     details: readonly ProcessedMatchDetail[],
+    settings: AutoLinkerSettings,
+    duplicateTitles: readonly string[],
     private readonly onApply: (selected: ReadonlySet<string>) => void
   ) {
     super(app);
-    const byTitle = new Map<string, { count: number; sample: string }>();
+    this.duplicateTitles = new Set(duplicateTitles);
+    const byTitle = new Map<
+      string,
+      { count: number; sample: string; example: string }
+    >();
     for (const detail of details) {
       const group = byTitle.get(detail.title);
       if (group === undefined) {
+        // Render the example with the REAL configured syntax (and the
+        // real resolved target for markdown/qualified wikilinks), never
+        // a hardcoded [[Title]] that misrepresents the output.
+        const example = buildLink(
+          {
+            start: 0,
+            end: detail.matchedText.length,
+            title: detail.title,
+            matchedText: detail.matchedText,
+          },
+          detail.targetPath,
+          settings,
+          {
+            qualifiedTarget: detail.qualifiedTarget,
+            escapePipeForTable: detail.inTable,
+          }
+        );
         byTitle.set(detail.title, {
           count: 1,
           sample: detail.matchedText,
+          example,
         });
       } else {
         byTitle.set(detail.title, {
           count: group.count + 1,
           sample: group.sample,
+          example: group.example,
         });
       }
     }
@@ -760,6 +899,7 @@ class ActiveNotePreviewModal extends Modal {
       title,
       count: group.count,
       sample: group.sample,
+      example: group.example,
     }));
   }
 
@@ -770,6 +910,17 @@ class ActiveNotePreviewModal extends Modal {
         'Untick anything you do not want linked in this note, then ' +
         'apply. Nothing has been changed yet.',
     });
+    const duplicated = this.groups
+      .map((group) => group.title)
+      .filter((title) => this.duplicateTitles.has(title));
+    if (duplicated.length > 0) {
+      this.contentEl.createEl('p', {
+        text:
+          `“${duplicated.join('”, “')}” exist(s) in several folders; ` +
+          "links point to the copy in this note's folder when possible, " +
+          'otherwise the first by path order.',
+      });
+    }
     const list = createSelectionList(this.contentEl);
     for (const group of this.groups) {
       const row = list.createDiv();
@@ -780,7 +931,7 @@ class ActiveNotePreviewModal extends Modal {
       this.checkboxes.push(box);
       row.appendChild(box);
       const label =
-        `"${group.sample}" → [[${group.title}]]` +
+        `"${group.sample}" → ${group.example}` +
         ` (${group.count} occurrence(s))`;
       row.createSpan({ text: label });
     }
@@ -833,6 +984,7 @@ class VaultPreviewModal extends Modal {
       readonly optedOutCount: number;
       readonly failedCount: number;
       readonly ambiguousTerms: readonly string[];
+      readonly duplicateTitles: readonly string[];
     },
     private readonly onApply: (selected: readonly TFile[]) => void
   ) {
@@ -862,8 +1014,22 @@ class VaultPreviewModal extends Modal {
     if (this.info.ambiguousTerms.length > 0) {
       facts.push(
         `${this.info.ambiguousTerms.length} ambiguous term(s) ` +
-          `(${this.info.ambiguousTerms.slice(0, 3).join(', ')}) resolve to ` +
-          'the first matching note by path order.'
+          `(${this.info.ambiguousTerms.slice(0, 3).join(', ')}): exact ` +
+          'note titles win over aliases; remaining collisions resolve ' +
+          'to the first note by path order.'
+      );
+    }
+    if (this.info.duplicateTitles.length > 0) {
+      const shown = this.info.duplicateTitles.slice(0, 3).join(', ');
+      const extra =
+        this.info.duplicateTitles.length > 3
+          ? ` +${this.info.duplicateTitles.length - 3} more`
+          : '';
+      facts.push(
+        `${this.info.duplicateTitles.length} title(s) exist in several ` +
+          `folders (${shown}${extra}): links point to the copy in the ` +
+          "source note's folder when possible, otherwise the first " +
+          'by path order.'
       );
     }
     this.contentEl.createEl('p', { text: facts.join(' ') + ' ' });
@@ -938,6 +1104,7 @@ class UndoConfirmModal extends Modal {
   constructor(
     app: App,
     private readonly noteCount: number,
+    private readonly truncated: boolean,
     private readonly onConfirm: () => void
   ) {
     super(app);
@@ -951,6 +1118,14 @@ class UndoConfirmModal extends Modal {
         'they contained before the last auto-link run. Edits made to ' +
         'those notes since the run will be overwritten.',
     });
+    if (this.truncated) {
+      this.contentEl.createEl('p', {
+        text:
+          'Warning: that run exceeded the undo size cap, so only the ' +
+          'first changed notes were snapshotted. Later notes from ' +
+          'that run cannot be restored by this command.',
+      });
+    }
     const buttons = this.contentEl.createDiv();
     addCancelApplyButtons(
       buttons,

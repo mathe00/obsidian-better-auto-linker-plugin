@@ -44,9 +44,9 @@ export interface AutoLinkerSettings {
    */
   includeAliases: boolean;
   /**
-   * Shortest normalized term (title or alias) that may be linked, in
-   * characters. Guards against one-letter titles linking every "a" in the
-   * vault. Range 1–10, default 2.
+   * Shortest term (title or alias, original spelling) that may be linked,
+   * in characters (code points, NFC). Guards against one-letter titles
+   * linking every "a" in the vault. Range 1–10, default 2.
    */
   minimumTitleLength: number;
   /**

@@ -33,33 +33,55 @@ function* iterateLines(text: string): Generator<LineSlice> {
   }
 }
 
-/** Fenced code blocks delimited by ``` or ~~~ lines (up to 3 spaces indent). */
+/**
+ * Fenced code blocks, following the CommonMark closing rules a renderer
+ * applies: a closing fence is a run of at least as many of the opening
+ * character (` or ~) as the opener, followed by nothing but whitespace -
+ * an info string (` ```md `) or a shorter run inside a longer fence is
+ * code content, not a closer. A backtick opener whose info string
+ * contains a backtick is not a fence at all.
+ */
 function fencedCodeRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
-  const fenceMarker = /^[ \t]{0,3}(```|~~~)/;
+  const openingFence = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u;
+  const closingFence = /^[ \t]{0,3}(`+|~+)[ \t]*$/u;
 
   let openStart: number | undefined;
-  let openMarker: string | undefined;
+  let openChar = '';
+  let openLength = 0;
 
   for (const line of iterateLines(text)) {
-    const match = fenceMarker.exec(line.text);
-    if (match === null) {
+    if (openStart === undefined) {
+      const match = openingFence.exec(line.text);
+      if (match === null) {
+        continue;
+      }
+      const marker: string = match[1] ?? '';
+      const info: string = match[2] ?? '';
+      if (marker.startsWith('`') && info.includes('`')) {
+        continue;
+      }
+      openStart = line.start;
+      openChar = marker.charAt(0);
+      openLength = marker.length;
       continue;
     }
-    const marker: string = match[1] ?? '';
-
-    if (openStart === undefined || openMarker === undefined) {
-      openStart = line.start;
-      openMarker = marker;
-    } else if (marker.startsWith(openMarker.charAt(0))) {
-      // Closing fence must use the same character as the opening one.
-      const end = line.start + line.text.length;
-      ranges.push({ start: openStart, end });
-      openStart = undefined;
-      openMarker = undefined;
+    const closing = closingFence.exec(line.text);
+    const run: string = closing?.[1] ?? '';
+    let runIsOpenChar = run.length > 0;
+    for (const char of run) {
+      if (char !== openChar) {
+        runIsOpenChar = false;
+      }
     }
-    // Same-character fence while open closes it; different characters are
-    // literal content inside the block and are skipped.
+    if (run.length >= openLength && runIsOpenChar) {
+      ranges.push({ start: openStart, end: line.start + line.text.length });
+      openStart = undefined;
+      openChar = '';
+      openLength = 0;
+    }
+    // Anything else (shorter run, info string, other character) is code
+    // content inside the still-open fence.
   }
 
   if (openStart !== undefined) {
@@ -220,15 +242,33 @@ function htmlTagRanges(text: string): TextRange[] {
   return ranges;
 }
 
-/** Bare URLs and `www.` links that are not already inside a markdown link. */
+/**
+ * Bare URLs and `www.` links that are not already inside a markdown link.
+ * Parentheses are part of the token (Wikipedia-style URLs), but trailing
+ * closing parens that would unbalance the token - the `(see <url>)`
+ * prose case - are trimmed back off.
+ */
 function bareUrlRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
-  const urlPattern = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>[\](){}|"']+/giu;
+  const urlPattern = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>[\]{}|"']+/giu;
   for (const match of text.matchAll(urlPattern)) {
-    ranges.push({
-      start: match.index,
-      end: match.index + match[0].length,
-    });
+    let token = match[0];
+    const countChar = (value: string, char: string): number => {
+      let count = 0;
+      for (const candidate of value) {
+        if (candidate === char) {
+          count += 1;
+        }
+      }
+      return count;
+    };
+    while (
+      token.endsWith(')') &&
+      countChar(token, ')') > countChar(token, '(')
+    ) {
+      token = token.slice(0, -1);
+    }
+    ranges.push({ start: match.index, end: match.index + token.length });
   }
   return ranges;
 }
@@ -253,6 +293,15 @@ function looksLikeFilePath(token: string): boolean {
   if (lastSlash === -1) {
     return false;
   }
+  // Schemeless domain paths (`github.com/user/repo`): the FIRST segment
+  // is domain-shaped (dotted labels with a letter TLD of 2+ chars).
+  const firstSegment = token.slice(0, token.indexOf('/'));
+  if (/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+$/u.test(firstSegment)) {
+    const tld = firstSegment.slice(firstSegment.lastIndexOf('.') + 1);
+    if (Array.from(tld).length >= 2 && /^\p{L}+$/u.test(tld)) {
+      return true;
+    }
+  }
   const lastSegment = token.slice(lastSlash + 1);
   return lastSegment.includes('.');
 }
@@ -260,7 +309,7 @@ function looksLikeFilePath(token: string): boolean {
 /** Bare file paths (`~/src/app.ts`, `linker/liveLinker.ts`). */
 function filePathRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
-  const tokenPattern = /[\w.%~+-]+(?:\/[\w.%~+-]+)+\/?/gu;
+  const tokenPattern = /[\p{L}\p{N}%~+.-]+(?:\/[\p{L}\p{N}%~+.-]+)+\/?/gu;
   for (const match of text.matchAll(tokenPattern)) {
     const token = match[0];
     if (!looksLikeFilePath(token)) {
@@ -302,7 +351,9 @@ function referenceLinkRanges(text: string): TextRange[] {
   const patterns = [
     /\[[^\]\n]+\]\[[^\]\n]*\]/gu,
     /\[\^[^\]\n]+\]/gu,
-    /^[ \t]{0,3}\[[^\]\n]+\]:[^\n]*/gmu,
+    // Link reference definitions only: footnote definitions (`[^id]: …`)
+    // carry ordinary prose after the marker and must stay linkable.
+    /^[ \t]{0,3}\[(?!\^)[^\]\n]+\]:[^\n]*/gmu,
   ];
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern)) {
@@ -327,6 +378,33 @@ function inlineMathRanges(text: string): TextRange[] {
       start: match.index,
       end: match.index + match[0].length,
     });
+  }
+  return ranges;
+}
+
+/**
+ * Indented code blocks: lines starting with four spaces or a tab, but
+ * only where an indented block can actually start (document start, or
+ * after a blank line) and continuing while lines stay indented. An
+ * indented continuation line of a paragraph is prose, not code, and
+ * stays linkable - the conservative CommonMark reading.
+ */
+function indentedCodeRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  let previousIsBlankOrStart = true;
+  let previousWasIndentedCode = false;
+  for (const line of iterateLines(text)) {
+    const isBlank = line.text.trim() === '';
+    const isIndented = /^(?:\t| {4})/u.test(line.text);
+    if (
+      isIndented &&
+      !isBlank &&
+      (previousIsBlankOrStart || previousWasIndentedCode)
+    ) {
+      ranges.push({ start: line.start, end: line.start + line.text.length });
+    }
+    previousWasIndentedCode = isIndented && !isBlank;
+    previousIsBlankOrStart = isBlank;
   }
   return ranges;
 }
@@ -373,6 +451,7 @@ export function computeProtectedRanges(
     ...bareUrlRanges(text),
     ...filePathRanges(text),
     ...hashtagRanges(text),
+    ...indentedCodeRanges(text),
     ...(options?.skipHeadings === true ? headingLineRanges(text) : []),
   ];
 }
