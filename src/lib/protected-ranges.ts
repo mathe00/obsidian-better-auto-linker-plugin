@@ -44,7 +44,7 @@ function* iterateLines(text: string): Generator<LineSlice> {
 function fencedCodeRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
   const openingFence = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u;
-  const closingFence = /^[ \t]{0,3}(`+|~+)[ \t]*$/u;
+  const closingFence = /^[ \t]{0,3}(`+|~+)[ \t]*\r?$/u;
 
   let openStart: number | undefined;
   let openChar = '';
@@ -309,7 +309,7 @@ function looksLikeFilePath(token: string): boolean {
 /** Bare file paths (`~/src/app.ts`, `linker/liveLinker.ts`). */
 function filePathRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
-  const tokenPattern = /[\p{L}\p{N}%~+.-]+(?:\/[\p{L}\p{N}%~+.-]+)+\/?/gu;
+  const tokenPattern = /[\p{L}\p{N}_%~+.-]+(?:\/[\p{L}\p{N}_%~+.-]+)+\/?/gu;
   for (const match of text.matchAll(tokenPattern)) {
     const token = match[0];
     if (!looksLikeFilePath(token)) {
@@ -396,14 +396,16 @@ function indentedCodeRanges(text: string): TextRange[] {
   for (const line of iterateLines(text)) {
     const isBlank = line.text.trim() === '';
     const isIndented = /^(?:\t| {4})/u.test(line.text);
-    if (
+    const protectedHere: boolean =
       isIndented &&
       !isBlank &&
-      (previousIsBlankOrStart || previousWasIndentedCode)
-    ) {
+      (previousIsBlankOrStart || previousWasIndentedCode);
+    if (protectedHere) {
       ranges.push({ start: line.start, end: line.start + line.text.length });
     }
-    previousWasIndentedCode = isIndented && !isBlank;
+    // Only lines actually protected as code continue the block - an
+    // unprotected indented paragraph continuation must not chain.
+    previousWasIndentedCode = protectedHere;
     previousIsBlankOrStart = isBlank;
   }
   return ranges;

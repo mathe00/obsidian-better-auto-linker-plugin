@@ -40,7 +40,7 @@
 
 ## What is Better Auto Linker?
 
-Better Auto Linker converts mentions you already typed into links you meant to create. Write `machine learning` in a note and it becomes `[[Machine Learning|machine learning]]`; write an alias such as `coffeehouse` and it becomes `[[Café|coffeehouse]]`. You stay in control: every run shows a preview you can trim before anything is written, and the last run can be undone in one command.
+Better Auto Linker converts mentions you already typed into links you meant to create. Write `machine learning` in a note and it becomes `[[Machine Learning|machine learning]]`; write an alias such as `coffeehouse` and it becomes `[[Café|coffeehouse]]`. You stay in control: runs show a preview you can trim before anything is written (disable it in settings to apply immediately), and the last run can be undone in one command.
 
 ## ✨ Features
 
@@ -51,7 +51,7 @@ Better Auto Linker converts mentions you already typed into links you meant to c
 | 🔡 Case & accent insensitive | `cafe` links to *Café*, `Strasse` to *Straße*, `l'amour` to *L'amour* — including curly apostrophes and non-breaking spaces from copy-pasted text |
 | 🛡️ Protected zones | YAML frontmatter, fenced & inline code, existing links/embeds, `$$math$$`/`$math$`, HTML tags and comments, `%%comments%%`, hashtags, bare URLs and file paths are never touched |
 | 👀 Preview before applying | Per-title checkboxes for one note, per-note checkboxes for the vault — untick anything, then apply |
-| ↩️ Undo last run | Restores every changed note to its exact pre-run content (this session) |
+| ↩️ Undo last run | Restores changed notes to their exact pre-run content (session snapshot, size-capped — oversized runs warn before applying an incomplete undo) |
 | 📏 Longest titles win | *Machine Learning* beats *Learning*; duplicate basenames resolve to the copy in the source note's folder |
 | 🎛️ Fine-grained control | Excluded folders, ignored titles, minimum title length, skip headings, first-occurrence-only, self-reference skipping, and a per-note `better-auto-linker: off` frontmatter opt-out |
 | 📱 Desktop AND mobile | Pure vault API (`Vault.process()` atomic writes), no Node-only dependencies |
@@ -112,7 +112,7 @@ Open the command palette (`Ctrl/Cmd+P`):
 
 - **Auto-link active note** — previews the mentions found in the current note (one checkbox per target title), then links the selected ones and reports how many links were created.
 - **Auto-link entire vault…** — dry-scans every eligible note, previews the notes that would change (one checkbox per note), then rewrites the selected ones with a cancellable progress notice.
-- **Undo last auto-link run** — restores every note changed by the last applying run to its exact pre-run content (session-scoped; the vault preview tells you the run is undoable before you apply).
+- **Undo last auto-link run** — restores the notes changed by the last applying run to their exact pre-run content (session-scoped snapshot, size-capped: oversized runs warn that the undo snapshot is incomplete; the vault preview tells you the run is undoable before you apply).
 
 A single note can opt out entirely by carrying this frontmatter:
 
@@ -145,7 +145,7 @@ TypeScript 7 (native compiler) with oxlint in type-aware mode (tsgolint), Pretti
 ```bash
 bun install        # install dependencies
 bun run dev        # watch mode (rebuilds main.js)
-bun run test       # unit tests (105 tests, pure string logic)
+bun run test       # unit tests (126 tests, pure string logic)
 bun run check      # typecheck + lint + format + tests + production build
 ```
 

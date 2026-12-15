@@ -199,6 +199,13 @@ describe('prepareTitleIndex', () => {
     expect(subphrase.map((m) => m.title)).toEqual(['机器学习', '深度学习']);
   });
 
+  it('treats Hangul as spaced script (Korean word boundaries)', () => {
+    const spaced = match('학습 안내 텍스트', ['학습']);
+    expect(spaced).toHaveLength(1);
+    const insideWord = match('재학습법 안내', ['학습']);
+    expect(insideWord).toHaveLength(0);
+  });
+
   it('blocks spaceless titles glued to spaced-script letters', () => {
     expect(match('x机器学习', ['机器学习'])).toHaveLength(0);
     expect(match('机器学习abc', ['机器学习'])).toHaveLength(0);

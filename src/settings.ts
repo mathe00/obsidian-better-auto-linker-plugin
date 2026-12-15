@@ -68,6 +68,14 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
    * late failure could roll back a newer successful save.
    */
   private writeQueue: Promise<void> = Promise.resolve();
+  /**
+   * Last snapshot KNOWN to be on disk. Rollback must return here, never
+   * to a per-call `previous` that may itself never have been saved
+   * (two queued changes both failing would otherwise restore the
+   * intermediate unsaved snapshot). Seeded on first persist from the
+   * settings loaded at startup (which came from disk).
+   */
+  private lastSavedSettings: AutoLinkerSettings | null = null;
 
   constructor(
     app: App,
@@ -131,15 +139,19 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
     // snapshot would let a later handler spread stale state and silently
     // lost-update the earlier change.
     const previous = this.plugin.settings;
+    this.lastSavedSettings ??= previous;
     this.plugin.settings = settings;
     const run = async (): Promise<boolean> => {
+      const toSave = this.plugin.settings;
       try {
         await this.plugin.saveSettings();
+        this.lastSavedSettings = toSave;
         return true;
       } catch (error) {
         console.error('[better-auto-linker] Failed to save settings:', error);
         if (this.plugin.settings === settings) {
-          this.plugin.settings = previous;
+          const rollbackTarget = this.lastSavedSettings ?? previous;
+          this.plugin.settings = rollbackTarget;
           this.syncControlsFromSettings();
           new Notice(
             'Settings could not be saved — your previous settings were restored. See the console for details.'

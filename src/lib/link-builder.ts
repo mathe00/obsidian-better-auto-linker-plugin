@@ -57,24 +57,36 @@ export function buildLink(
   settings: AutoLinkerSettings,
   options?: BuildLinkOptions
 ): string {
+  // Inside a table EVERY unescaped pipe in the emitted syntax would
+  // split the cell - separator, target, alias and label alike.
+  const escapePipes = (value: string): string =>
+    options?.escapePipeForTable === true
+      ? value.replace(/(?<!\\)\|/gu, '\\|')
+      : value;
   switch (settings.linkType) {
-    case 'simple-wikilink':
-      return `[[${options?.qualifiedTarget ?? match.title}]]`;
+    case 'simple-wikilink': {
+      // Qualified duplicates keep the title as VISIBLE text: a bare
+      // [[Folder/Title]] would render the path instead of the title.
+      const qualified = options?.qualifiedTarget;
+      return qualified === undefined
+        ? `[[${match.title}]]`
+        : `[[${escapePipes(qualified)}|${escapePipes(match.title)}]]`;
+    }
     case 'wikilink': {
       const alias = settings.preserveCase ? match.matchedText : match.title;
-      const target = options?.qualifiedTarget ?? match.title;
+      const target = escapePipes(options?.qualifiedTarget ?? match.title);
       if (alias === match.title && options?.qualifiedTarget === undefined) {
-        return `[[${match.title}]]`;
+        return `[[${escapePipes(match.title)}]]`;
       }
       if (alias === match.title) {
         return `[[${target}]]`;
       }
       const separator = options?.escapePipeForTable === true ? '\\|' : '|';
-      return `[[${target}${separator}${alias}]]`;
+      return `[[${target}${separator}${escapePipes(alias)}]]`;
     }
     case 'markdown': {
       const label = settings.preserveCase ? match.matchedText : match.title;
-      return `[${label}](${encodeLinkTarget(targetPath ?? match.title)})`;
+      return `[${escapePipes(label)}](${encodeLinkTarget(targetPath ?? match.title)})`;
     }
   }
 }

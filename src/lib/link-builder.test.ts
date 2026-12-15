@@ -108,7 +108,8 @@ describe('buildLink', () => {
       { ...createDefaultSettings(), linkType: 'simple-wikilink' as const },
       { qualifiedTarget: 'B/Index' }
     );
-    expect(simple).toBe('[[B/Index]]');
+    // Qualified target, but the title stays the VISIBLE text.
+    expect(simple).toBe('[[B/Index|Index]]');
     const collapsed = buildLink(
       makeMatch('Index', 'Index'),
       'B/Index.md',
@@ -116,6 +117,23 @@ describe('buildLink', () => {
       { qualifiedTarget: 'B/Index' }
     );
     expect(collapsed).toBe('[[B/Index]]');
+  });
+
+  it('escapes embedded pipes in alias and label inside tables', () => {
+    const wikilink = buildLink(
+      makeMatch('Target', 'a|b'),
+      'Target.md',
+      createDefaultSettings(),
+      { escapePipeForTable: true }
+    );
+    expect(wikilink).toBe('[[Target\\|a\\|b]]');
+    const markdown = buildLink(
+      makeMatch('Target', 'a|b'),
+      'Target.md',
+      { ...createDefaultSettings(), linkType: 'markdown' as const },
+      { escapePipeForTable: true }
+    );
+    expect(markdown).toBe('[a\\|b](Target.md)');
   });
 
   it('falls back to bare-title markdown target without a path', () => {

@@ -94,9 +94,13 @@ export interface PreparedTermPattern {
   readonly pattern: RegExp;
 }
 
-/** Scripts written without spaces between words. */
+/**
+ * Scripts written without spaces between words. Hangul is deliberately
+ * absent: Korean is spaced orthography, so ordinary word boundaries
+ * apply and a title cannot match inside a longer Korean word.
+ */
 const SPACELESS_SCRIPT_CHAR =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 /** Unicode replacement for `\b` character class (single char test). */
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
 

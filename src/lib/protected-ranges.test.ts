@@ -186,6 +186,21 @@ describe('computeProtectedRanges', () => {
     expect(isProtected(text, text.indexOf('[^1]'))).toBe(true);
   });
 
+  it('protects underscore paths and CRLF fences', () => {
+    const underscored = 'open docs/my_file.md now';
+    expect(isProtected(underscored, underscored.indexOf('my_file'))).toBe(true);
+    const crlf = '```\r\nProject X code\r\n```\r\nout Project X\r\n';
+    expect(isProtected(crlf, crlf.indexOf('Project X code'))).toBe(true);
+    expect(isProtected(crlf, crlf.lastIndexOf('Project X'))).toBe(false);
+  });
+
+  it('does not chain indented protection through unprotected continuations', () => {
+    const prose =
+      'some paragraph\n    continuation one Project X\n    continuation two Project X';
+    expect(isProtected(prose, prose.indexOf('Project X'))).toBe(false);
+    expect(isProtected(prose, prose.lastIndexOf('Project X'))).toBe(false);
+  });
+
   it('protects indented code blocks but not paragraph continuations', () => {
     const code =
       'intro\n\n    Project X = 42\n    other_code()\n\nprose Project X';

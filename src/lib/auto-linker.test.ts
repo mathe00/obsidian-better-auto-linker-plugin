@@ -278,7 +278,8 @@ describe('processNoteContent', () => {
     expect(result.content).toBe(
       'Talk about [Project X](Project%20X.md) today.'
     );
-    expect(result.details[0]?.targetPath).toBe('Work/Project X.md');
+    // Details carry the EFFECTIVE path (post-resolver), matching apply.
+    expect(result.details[0]?.targetPath).toBe('Project X.md');
   });
 
   it('parses quoted and commented opt-out YAML values', () => {
@@ -293,6 +294,23 @@ describe('processNoteContent', () => {
     const enabled = run('---\nbetter-auto-linker: on\n---\nProject X here.');
     expect(enabled.optedOut).toBe(false);
     expect(enabled.changed).toBe(true);
+  });
+
+  it('ignores opt-out lookalikes in block scalars and nested keys', () => {
+    const blockScalar = run(
+      '---\ndescription: |\n  better-auto-linker: off\nnotes: Café\n---\nTalk about Project X here and Café there.'
+    );
+    expect(blockScalar.optedOut).toBe(false);
+    expect(blockScalar.changed).toBe(true);
+    const nested = run(
+      '---\nouter:\n  better-auto-linker: off\n---\nProject X here.'
+    );
+    expect(nested.optedOut).toBe(false);
+    expect(nested.changed).toBe(true);
+    const blockValue = run(
+      '---\nbetter-auto-linker: |\n  off\n---\nProject X here.'
+    );
+    expect(blockValue.optedOut).toBe(true);
   });
 
   it('captures snapshots up to the cap and discards by path', () => {

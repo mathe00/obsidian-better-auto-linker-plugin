@@ -70,7 +70,10 @@ export interface ProcessedMatchDetail {
   readonly start: number;
   /** End offset in the full content (exclusive). */
   readonly end: number;
-  /** Resolved vault-relative entry path (with `.md`), when known. */
+  /**
+   * Effective link target path used for this link (entry path, or the
+   * host resolver's markdown target), when known.
+   */
   readonly targetPath?: string | undefined;
   /** Folder-qualified wikilink target for duplicate basenames. */
   readonly qualifiedTarget?: string | undefined;
@@ -190,8 +193,38 @@ export function prepareIndexForEntries(
  * `better-auto-linker: off` (also `false`/`no`, case-insensitive).
  */
 export function hasAutoLinkOptOut(frontmatter: string): boolean {
+  // Block-scalar tracking: lines inside a `key: |`/`>` block are literal
+  // text, never keys - an example opt-out line quoted there must not
+  // silently opt the whole note out.
+  let blockScalarKeyIndent: number | null = null;
+  let awaitingBlockScalarValue = false;
   for (const line of frontmatter.split('\n')) {
-    const match = /^\s*better-auto-linker\s*:\s*(.+?)\s*$/.exec(line);
+    const indent = line.length - line.trimStart().length;
+    const isBlank = line.trim() === '';
+    if (blockScalarKeyIndent !== null) {
+      if (isBlank || indent > blockScalarKeyIndent) {
+        if (awaitingBlockScalarValue && !isBlank) {
+          // `better-auto-linker: |` followed by its first content line:
+          // that content IS the value.
+          const value = line.trim().toLowerCase();
+          return value === 'off' || value === 'false' || value === 'no';
+        }
+        continue;
+      }
+      blockScalarKeyIndent = null;
+      awaitingBlockScalarValue = false;
+    }
+    const blockScalar = /^(\s*)(?:[\w.-]+)\s*:\s*[|>][+-]?\s*(?:#.*)?$/.exec(
+      line
+    );
+    if (blockScalar !== null) {
+      blockScalarKeyIndent = (blockScalar[1] ?? '').length;
+      awaitingBlockScalarValue = /^better-auto-linker\s*:/u.test(line);
+      continue;
+    }
+    // Top-level keys only (column 0): a nested/indented lookalike key or
+    // block-scalar content line is not this note's opt-out property.
+    const match = /^better-auto-linker\s*:\s*(.+?)\s*$/.exec(line);
     if (match === null) {
       continue;
     }
@@ -350,7 +383,9 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
       matchedText: match.matchedText,
       start: match.start,
       end: match.end,
-      targetPath: entryPath,
+      // Effective path actually used at apply time (post markdown
+      // resolver), so previews render the exact target that will land.
+      targetPath: effectivePath,
       qualifiedTarget,
       inTable,
     });
