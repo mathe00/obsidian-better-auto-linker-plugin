@@ -8,10 +8,13 @@ import { splitFrontmatter } from './text';
 import {
   findTitleMatches,
   prepareTitleIndex,
+  type MatchOptions,
   type PreparedTitleIndex,
+  type PrepareIndexOptions,
   type TitleTerm,
 } from './matcher';
 import { buildLink, hasUnsafeWikilinkTarget } from './link-builder';
+import { hasAutoLinkOptOut } from './opt-out';
 import type { AutoLinkerSettings } from '../types';
 
 /** One indexed note: basename without extension plus vault-relative path. */
@@ -131,59 +134,6 @@ export interface ProcessedMatchDetail {
   readonly inTable: boolean;
 }
 
-/** Collects pre-run contents of changed notes so a run can be undone. */
-export interface SnapshotCollector {
-  readonly contents: Map<string, string>;
-  bytes: number;
-  truncated: boolean;
-}
-
-/** Hard cap on undo-snapshot memory (roughly 32 MiB of note text). */
-export const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
-
-/** Creates an empty undo-snapshot collector. */
-export function createSnapshotCollector(): SnapshotCollector {
-  return { contents: new Map<string, string>(), bytes: 0, truncated: false };
-}
-
-/**
- * Stores one pre-run content in the collector, honoring the size cap.
- * Re-capturing a path REPLACES its previous content (gate decision
- * T-17): the byte total always equals the sum over current contents,
- * computed atomically — if the replacement would exceed the cap the
- * collector latches truncated and keeps the previous entry untouched.
- */
-export function captureSnapshotContent(
-  collector: SnapshotCollector,
-  path: string,
-  content: string
-): void {
-  if (collector.truncated) {
-    return;
-  }
-  const previous = collector.contents.get(path);
-  const previousBytes = previous === undefined ? 0 : previous.length * 2;
-  const nextBytes = collector.bytes - previousBytes + content.length * 2;
-  if (nextBytes > SNAPSHOT_MAX_BYTES) {
-    collector.truncated = true;
-    return;
-  }
-  collector.contents.set(path, content);
-  collector.bytes = nextBytes;
-}
-
-/** Removes a captured entry (e.g. its write failed after capture). */
-export function discardSnapshotContent(
-  collector: SnapshotCollector,
-  path: string
-): void {
-  const removed = collector.contents.get(path);
-  if (removed !== undefined) {
-    collector.bytes -= removed.length * 2;
-    collector.contents.delete(path);
-  }
-}
-
 /** Result of processing one note. */
 export interface ProcessNoteResult {
   /** New content to persist (identical input when nothing changed). */
@@ -232,6 +182,32 @@ export function buildTitleTerms(
 }
 
 /**
+ * The single settings→matcher-options derivation (untangle U-07):
+ * index preparation and per-note matching previously hand-picked
+ * overlapping field subsets at three sites; both now consume this.
+ * `selfTitle` stays per-note and is spread in at the call site.
+ */
+export function matcherOptionsFromSettings(settings: AutoLinkerSettings): {
+  readonly prepare: PrepareIndexOptions;
+  readonly match: MatchOptions;
+} {
+  return {
+    prepare: {
+      ignoreAccents: settings.ignoreAccents,
+      minimumTitleLength: settings.minimumTitleLength,
+      ignoredTitles: settings.ignoredTitles,
+      linkType: settings.linkType,
+    },
+    match: {
+      ignoreAccents: settings.ignoreAccents,
+      skipSelfReferences: settings.skipSelfReferences,
+      skipHeadings: settings.skipHeadings,
+      linkType: settings.linkType,
+    },
+  };
+}
+
+/**
  * Compiles the reusable index for a whole command run from the entries
  * and settings (minimum length, ignored titles applied here, once).
  */
@@ -239,108 +215,10 @@ export function prepareIndexForEntries(
   entries: readonly NoteIndexEntry[],
   settings: AutoLinkerSettings
 ): PreparedTitleIndex {
-  return prepareTitleIndex(buildTitleTerms(entries, settings.includeAliases), {
-    ignoreAccents: settings.ignoreAccents,
-    minimumTitleLength: settings.minimumTitleLength,
-    ignoredTitles: settings.ignoredTitles,
-    linkType: settings.linkType,
-  });
-}
-
-/**
- * Whether a frontmatter block opts this note out of auto-linking:
- * `better-auto-linker: off` (also `false`/`no`, case-insensitive).
- */
-/**
- * Whether a parsed frontmatter VALUE opts the note out: boolean `false`
- * or the strings `off`/`false`/`no` (case-insensitive, trimmed). This is
- * the host-side check (security audit S-05) — unioned with the pure text
- * parser {@link hasAutoLinkOptOut} so YAML spellings the parser cannot
- * see (quoted keys, flow mappings, duplicate keys) still protect the note.
- */
-export function isAutoLinkOptOutValue(value: unknown): boolean {
-  if (value === false) {
-    return true;
-  }
-  if (typeof value !== 'string') {
-    return false;
-  }
-  const lowered = value.trim().toLowerCase();
-  return lowered === 'off' || lowered === 'false' || lowered === 'no';
-}
-
-export function hasAutoLinkOptOut(frontmatter: string): boolean {
-  const isOptOutValue = (value: string): boolean =>
-    isAutoLinkOptOutValue(value);
-  // Block-scalar tracking: lines inside a `key: |`/`>` block are literal
-  // text, never keys - an example opt-out line quoted there must not
-  // silently opt the whole note out. When the block scalar IS our key's
-  // value, only the FULL unfolded scalar decides (a first line of "off"
-  // followed by more content is a different value).
-  let blockScalarKeyIndent: number | null = null;
-  let blockScalarValueLines: string[] | null = null;
-  // Minimum indent of any mapping key seen so far: the opt-out key only
-  // counts at the top level, i.e. at that minimum - a consistently
-  // indented frontmatter block still counts, a nested lookalike doesn't.
-  let minKeyIndent = Number.POSITIVE_INFINITY;
-  const decideBlockScalar = (): boolean | null =>
-    blockScalarValueLines === null
-      ? null
-      : isOptOutValue(blockScalarValueLines.join(' ').trim().toLowerCase());
-  for (const line of frontmatter.split('\n')) {
-    const indent = line.length - line.trimStart().length;
-    const isBlank = line.trim() === '';
-    if (blockScalarKeyIndent !== null) {
-      if (isBlank || indent > blockScalarKeyIndent) {
-        if (blockScalarValueLines !== null && !isBlank) {
-          blockScalarValueLines.push(line.trim());
-        }
-        continue;
-      }
-      const decided = decideBlockScalar();
-      if (decided !== null) {
-        return decided;
-      }
-      blockScalarKeyIndent = null;
-      blockScalarValueLines = null;
-    }
-    const blockScalar = /^(\s*)(?:[\w.-]+)\s*:\s*[|>][+-]?\s*(?:#.*)?$/.exec(
-      line
-    );
-    if (blockScalar !== null) {
-      blockScalarKeyIndent = (blockScalar[1] ?? '').length;
-      minKeyIndent = Math.min(minKeyIndent, blockScalarKeyIndent);
-      blockScalarValueLines =
-        /^\s*better-auto-linker\s*:/u.test(line) &&
-        blockScalarKeyIndent === minKeyIndent
-          ? []
-          : null;
-      continue;
-    }
-    const keyMatch = /^(\s*)[\w.-]+\s*:/u.exec(line);
-    if (keyMatch !== null) {
-      minKeyIndent = Math.min(minKeyIndent, (keyMatch[1] ?? '').length);
-    }
-    // Top-level keys only (at the block's minimum key indent): a nested
-    // lookalike key is not this note's opt-out property.
-    const match = /^(\s*)better-auto-linker\s*:\s*(.+?)\s*$/.exec(line);
-    if (match === null || (match[1] ?? '').length !== minKeyIndent) {
-      continue;
-    }
-    let raw = (match[2] ?? '').trim();
-    // YAML scalar forms: quoted values keep their quotes in a naive
-    // token grab, and a trailing ` # comment` is not part of the value.
-    if (raw.startsWith('"') || raw.startsWith("'")) {
-      const quote = raw.charAt(0);
-      const closing = raw.indexOf(quote, 1);
-      raw = closing === -1 ? raw.slice(1) : raw.slice(1, closing);
-    } else {
-      raw = (raw.split(/\s+#/u)[0] ?? '').trim();
-    }
-    const value = raw.toLowerCase();
-    return isOptOutValue(value);
-  }
-  return decideBlockScalar() ?? false;
+  return prepareTitleIndex(
+    buildTitleTerms(entries, settings.includeAliases),
+    matcherOptionsFromSettings(settings).prepare
+  );
 }
 
 /** Whether the line containing `offset` carries an unescaped `|` (table row). */
@@ -384,10 +262,8 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
     args.preparedIndex ?? prepareIndexForEntries(args.entries, args.settings);
 
   let matches = findTitleMatches(body, prepared, {
-    ignoreAccents: args.settings.ignoreAccents,
+    ...matcherOptionsFromSettings(args.settings).match,
     selfTitle: args.selfTitle,
-    skipSelfReferences: args.settings.skipSelfReferences,
-    skipHeadings: args.settings.skipHeadings,
   });
 
   if (args.onlyTitles !== undefined) {

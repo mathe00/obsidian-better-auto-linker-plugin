@@ -14,19 +14,22 @@ import {
   type AutoLinkerSettings,
 } from './types';
 import {
-  captureSnapshotContent,
-  createSnapshotCollector,
-  discardSnapshotContent,
   duplicateTitlesOf,
   groupEntriesByTitle,
-  isAutoLinkOptOutValue,
   prepareIndexForEntries,
   processNoteContent,
   type NoteIndexEntry,
   type ProcessNoteResult,
   type ProcessedMatchDetail,
-  type SnapshotCollector,
 } from './lib/auto-linker';
+import {
+  captureSnapshotContent,
+  createSnapshotCollector,
+  discardSnapshotContent,
+  snapshotTruncationNote,
+  type SnapshotCollector,
+} from './lib/snapshot';
+import { isAutoLinkOptOutValue } from './lib/opt-out';
 import type { PreparedTitleIndex } from './lib/matcher';
 import { parseNoteFrontmatter } from './lib/note-metadata';
 import { buildLink } from './lib/link-builder';
@@ -66,9 +69,12 @@ export default class BetterAutoLinkerPlugin extends Plugin {
    * keyed by vault path. Session-scoped by design: it powers the
    * "Undo last auto-link run" command and is dropped on plugin unload.
    */
-  private lastRunSnapshot: Map<string, string> | null = null;
-  /** Whether the stored snapshot was truncated by the size cap. */
-  private lastRunSnapshotTruncated = false;
+  /**
+   * The last run's collector (contents + truncation flag in ONE object,
+   * untangle U-12: previously two parallel fields the entry had to keep
+   * in sync by hand).
+   */
+  private lastRunSnapshot: SnapshotCollector | null = null;
   /** Re-entrancy guard: at most one applying/scan run at a time. */
   private activeRun = false;
   /**
@@ -314,8 +320,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       // undo state - the snapshot always describes the last CHANGING run.
       return false;
     }
-    this.lastRunSnapshot = collector.contents;
-    this.lastRunSnapshotTruncated = collector.truncated;
+    this.lastRunSnapshot = collector;
     return true;
   }
 
@@ -430,9 +435,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       new Notice(
         `${result.linksCreated} link(s) created.` +
           (stored ? ' Use "Undo last auto-link run" to revert.' : '') +
-          (collector.truncated
-            ? ' (Undo snapshot incomplete: note exceeded the size cap.)'
-            : '')
+          snapshotTruncationNote(collector, 'note')
       );
     } finally {
       this.endRun();
@@ -637,9 +640,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     if (stored) {
       summary += ' Use "Undo last auto-link run" to revert.';
     }
-    if (collector.truncated) {
-      summary += ' (Undo snapshot incomplete: run exceeded the size cap.)';
-    }
+    summary += snapshotTruncationNote(collector, 'run');
     if (failedPaths.length > 0) {
       const firstFailed = failedPaths[0] ?? 'unknown note';
       // Sticky (timeout 0): an error must persist at the point of failure,
@@ -657,7 +658,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
   /** Opens the undo confirmation for the last applying run. */
   private openUndoConfirmation(): void {
     const snapshot = this.lastRunSnapshot;
-    if (snapshot === null || snapshot.size === 0) {
+    if (snapshot === null || snapshot.contents.size === 0) {
       new Notice(
         'Nothing to undo: no auto-link run has changed notes this session.'
       );
@@ -665,8 +666,8 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     }
     new UndoConfirmModal(
       this.app,
-      snapshot.size,
-      this.lastRunSnapshotTruncated,
+      snapshot.contents.size,
+      snapshot.truncated,
       () => {
         void this.runUndo();
       }
@@ -691,15 +692,15 @@ export default class BetterAutoLinkerPlugin extends Plugin {
 
   private async runUndoUnlocked(): Promise<void> {
     const snapshot = this.lastRunSnapshot;
-    if (snapshot === null || snapshot.size === 0) {
+    if (snapshot === null || snapshot.contents.size === 0) {
       return;
     }
     const progress = new Notice('Undoing last auto-link run…', 0);
     const failedPaths: string[] = [];
     let restored = 0;
-    const total = snapshot.size;
+    const total = snapshot.contents.size;
     try {
-      for (const [path, original] of [...snapshot.entries()]) {
+      for (const [path, original] of [...snapshot.contents.entries()]) {
         progress.setMessage(
           `Undoing last auto-link run… (${restored + failedPaths.length}/${total})`
         );
@@ -710,7 +711,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         }
         try {
           await this.app.vault.process(file, (): string => original);
-          snapshot.delete(path);
+          snapshot.contents.delete(path);
           restored += 1;
         } catch (error) {
           console.error(
@@ -723,9 +724,8 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     } finally {
       progress.hide();
     }
-    if (snapshot.size === 0) {
+    if (snapshot.contents.size === 0) {
       this.lastRunSnapshot = null;
-      this.lastRunSnapshotTruncated = false;
     }
     const summary = `Restored ${restored} note(s) to their pre-run state.`;
     if (failedPaths.length > 0) {
