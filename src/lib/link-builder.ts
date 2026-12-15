@@ -24,6 +24,27 @@ export function encodeLinkTarget(path: string): string {
 }
 
 /**
+ * Whether a string can be emitted raw as a wikilink target (title or
+ * folder-qualified path). Obsidian wikilink syntax has no escaping for
+ * `[ ] | # ^` or newlines outside tables, so any of those characters in
+ * a vault-controlled title/folder would break out of the link syntax
+ * and inject arbitrary wikilinks/embeds into the rewritten note
+ * (security audit S-01). Markdown targets are percent-encoded instead
+ * and are not subject to this check.
+ */
+export function hasUnsafeWikilinkTarget(value: string): boolean {
+  return /[\[\]|#^]|[\n\r]/u.test(value);
+}
+
+/** Escapes the characters that would end a markdown link label early. */
+function escapeMarkdownLabel(value: string): string {
+  return value
+    .replace(/\\/gu, '\\\\')
+    .replace(/\[/gu, '\\[')
+    .replace(/\]/gu, '\\]');
+}
+
+/**
  * Renders the replacement link for one match according to the settings:
  * - `simple-wikilink` → `[[Title]]`
  * - `wikilink` → `[[Title|alias]]`, collapsing to `[[Title]]` when the alias
@@ -92,8 +113,12 @@ export function buildLink(
       return `[[${target}${separator}${escapePipes(alias)}]]`;
     }
     case 'markdown': {
-      const label = settings.preserveCase ? match.matchedText : match.title;
-      return `[${escapePipes(label)}](${encodeLinkTarget(targetPath ?? match.title)})`;
+      const rawLabel = settings.preserveCase ? match.matchedText : match.title;
+      // The label sits inside [...]: escape brackets/backslash so a crafted
+      // title (preserveCase off) cannot close the label and inject syntax.
+      // The target side is already percent-encoded by encodeLinkTarget.
+      const label = escapePipes(escapeMarkdownLabel(rawLabel));
+      return `[${label}](${encodeLinkTarget(targetPath ?? match.title)})`;
     }
   }
 }

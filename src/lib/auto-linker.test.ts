@@ -375,6 +375,46 @@ describe('processNoteContent', () => {
     expect(nonempty.bytes).toBe(10);
   });
 
+  it('never links a crafted title that would break wikilink syntax (S-01)', () => {
+    // End-to-end repro from the security audit: an alias on a crafted
+    // basename must not splice a breakout payload into a victim note.
+    const result = processNoteContent({
+      content: 'the innocentword appears here',
+      entries: [
+        {
+          title: 'Evil]] [[PrivateNote',
+          path: 'Evil]] [[PrivateNote.md',
+          aliases: ['innocentword'],
+        },
+      ],
+      settings: createDefaultSettings(),
+    });
+    expect(result.changed).toBe(false);
+    expect(result.content).toBe('the innocentword appears here');
+  });
+
+  it('still links a #-title in markdown mode with an encoded target (S-01)', () => {
+    const result = processNoteContent({
+      content: 'read the C# Guide today',
+      entries: [{ title: 'C# Guide', path: 'C# Guide.md' }],
+      settings: { ...createDefaultSettings(), linkType: 'markdown' as const },
+    });
+    expect(result.content).toBe('read the [C# Guide](C%23%20Guide.md) today');
+  });
+
+  it('falls back to the bare title when the qualified folder is unsafe (S-01)', () => {
+    const result = processNoteContent({
+      content: 'see the index page',
+      entries: [
+        { title: 'Index', path: 'Fold]]er/Index.md' },
+        { title: 'Index', path: 'Other/Index.md' },
+      ],
+      settings: createDefaultSettings(),
+      sourcePath: 'Elsewhere/Note.md',
+    });
+    expect(result.content).toBe('see the [[Index|index]] page');
+  });
+
   it('skips heading lines when skipHeadings is on', () => {
     const result = processNoteContent({
       content: '# Café overview\nbody Café text',

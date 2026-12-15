@@ -11,7 +11,7 @@ import {
   type PreparedTitleIndex,
   type TitleTerm,
 } from './matcher';
-import { buildLink } from './link-builder';
+import { buildLink, hasUnsafeWikilinkTarget } from './link-builder';
 import type { AutoLinkerSettings } from '../types';
 
 /** One indexed note: basename without extension plus vault-relative path. */
@@ -185,6 +185,7 @@ export function prepareIndexForEntries(
     ignoreAccents: settings.ignoreAccents,
     minimumTitleLength: settings.minimumTitleLength,
     ignoredTitles: settings.ignoredTitles,
+    linkType: settings.linkType,
   });
 }
 
@@ -379,9 +380,17 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
     const duplicateCount = entriesByTitle.get(match.title)?.length ?? 0;
     // Folder-qualify wikilink targets when the basename is ambiguous, so
     // the same-folder resolution is actually materialized in the link.
-    const qualifiedTarget =
+    // A crafted folder name carrying wikilink syntax would break out of
+    // the emitted link (S-01): fall back to the bare title then — the
+    // folder-qualified form is an optimization, never worth unsafe syntax.
+    const qualifiedCandidate =
       duplicateCount > 1 && entryPath !== undefined
         ? entryPath.replace(/\.md$/iu, '')
+        : undefined;
+    const qualifiedTarget =
+      qualifiedCandidate !== undefined &&
+      !hasUnsafeWikilinkTarget(qualifiedCandidate)
+        ? qualifiedCandidate
         : undefined;
     const inTable = lineHasUnescapedPipe(body, match.start);
     let effectivePath = entryPath;

@@ -253,4 +253,46 @@ describe('prepareTitleIndex', () => {
     const viaPrepared = findTitleMatches(body, prepared, SETTINGS_BASE);
     expect(viaPrepared).toEqual(raw);
   });
+
+  it('drops terms whose canonical title would break wikilink syntax (S-01)', () => {
+    // A crafted basename/alias must never be indexed for wikilink output:
+    // `]]` breakout, pipe spoofing, and `#` anchor spoofing repros.
+    for (const title of [
+      'Evil]] [[PrivateNote',
+      'RealTarget|Fake Display',
+      'Note#Secret Heading',
+      'Note^block',
+    ]) {
+      const prepared = prepareTitleIndex([{ term: 'innocentword', title }], {
+        ignoreAccents: true,
+      });
+      expect(prepared.patterns).toHaveLength(0);
+    }
+  });
+
+  it('keeps structurally-deviant titles for markdown output (S-01)', () => {
+    // Markdown targets are percent-encoded, so `#`/`|` titles stay
+    // linkable there; a newline in a title is still dropped.
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'C# Guide', title: 'C# Guide' },
+        { term: 'pipe', title: 'A|B' },
+        { term: 'newline', title: 'A\nB' },
+      ],
+      { ignoreAccents: true, linkType: 'markdown' }
+    );
+    expect(prepared.patterns.map((p) => p.title)).toEqual(['C# Guide', 'A|B']);
+  });
+
+  it('drops terms carrying newlines or wikilink delimiters (S-01)', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'a]] ![[Private]] [[b', title: 'Target' },
+        { term: 'line1\nline2', title: 'Target' },
+        { term: 'clean', title: 'Target' },
+      ],
+      { ignoreAccents: true, linkType: 'markdown' }
+    );
+    expect(prepared.patterns.map((p) => p.term)).toEqual(['clean']);
+  });
 });

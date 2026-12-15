@@ -10,6 +10,7 @@
 
 import { escapeRegExp, stripAccentsWithMap, type NormalizedText } from './text';
 import { computeProtectedRanges, rangesIntersect } from './protected-ranges';
+import type { LinkType } from '../types';
 
 /** A confirmed title occurrence, positioned in the ORIGINAL text. */
 export interface TitleMatch {
@@ -55,6 +56,11 @@ export interface MatchOptions {
   readonly ignoredTitles?: readonly string[] | undefined;
   /** Also protect ATX heading lines from being linked inside. */
   readonly skipHeadings?: boolean | undefined;
+  /**
+   * Link syntax the matches will be emitted in; forwarded to the index
+   * filter for raw term lists (see {@link PrepareIndexOptions.linkType}).
+   */
+  readonly linkType?: LinkType | undefined;
 }
 
 /**
@@ -159,6 +165,14 @@ export interface PrepareIndexOptions {
   readonly minimumTitleLength?: number | undefined;
   /** Raw terms that must never be linked. */
   readonly ignoredTitles?: readonly string[] | undefined;
+  /**
+   * Link syntax the index will emit. Drives the structural-character
+   * filter on canonical titles (security audit S-01): wikilink syntaxes
+   * cannot represent `[ ] | # ^` in a target, so such titles are dropped;
+   * markdown targets are percent-encoded and only newline titles drop.
+   * Defaults to the strict wikilink behavior.
+   */
+  readonly linkType?: LinkType | undefined;
 }
 
 /**
@@ -219,6 +233,22 @@ export function prepareTitleIndex(
       : term;
     // A term that normalizes to nothing cannot be matched safely.
     if (normalized.trim() === '') {
+      continue;
+    }
+    // Structural safety (security audit S-01): vault-controlled strings are
+    // re-emitted as link syntax. A term carrying a newline or wikilink
+    // delimiters would break out of the emitted link, so it is never
+    // indexed; likewise a canonical title with a newline. In wikilink
+    // modes a title containing `[ ] | # ^` cannot be represented safely
+    // at all (no escaping exists outside tables) and is dropped; markdown
+    // targets are percent-encoded, so those titles stay linkable there.
+    if (
+      /[\n\r]/u.test(term) ||
+      term.includes('[[') ||
+      term.includes(']]') ||
+      /[\n\r]/u.test(title) ||
+      (options.linkType !== 'markdown' && /[\[\]|#^]/u.test(title))
+    ) {
       continue;
     }
     const key = normalized.toLowerCase();
@@ -291,6 +321,7 @@ export function findTitleMatches(
         ignoreAccents: options.ignoreAccents,
         minimumTitleLength: options.minimumTitleLength,
         ignoredTitles: options.ignoredTitles,
+        linkType: options.linkType,
       })
     : terms;
   if (prepared.patterns.length === 0 || body === '') {

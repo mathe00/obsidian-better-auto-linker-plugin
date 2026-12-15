@@ -1,7 +1,11 @@
 /** Unit tests for link rendering. */
 
 import { describe, expect, it } from 'vitest';
-import { buildLink, encodeLinkTarget } from './link-builder';
+import {
+  buildLink,
+  encodeLinkTarget,
+  hasUnsafeWikilinkTarget,
+} from './link-builder';
 import { createDefaultSettings } from '../types';
 import type { TitleMatch } from './matcher';
 
@@ -166,6 +170,34 @@ describe('buildLink', () => {
       { escapePipeForTable: true }
     );
     expect(markdown).toBe('[a\\|b](Target.md)');
+  });
+
+  it('escapes markdown labels so a crafted title cannot break out (S-01)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      linkType: 'markdown' as const,
+      preserveCase: false,
+    };
+    // preserveCase off makes the canonical title the label: `]` must be
+    // escaped or the label closes early and injects a fake link.
+    const fromTitle = buildLink(
+      makeMatch('Evil](x', 'word'),
+      'Evil](x.md',
+      settings
+    );
+    expect(fromTitle).toBe('[Evil\\](x](Evil%5D%28x.md)');
+    const fromMatched = buildLink(makeMatch('Target', 'a]b'), 'Target.md', {
+      ...createDefaultSettings(),
+      linkType: 'markdown' as const,
+    });
+    expect(fromMatched).toBe('[a\\]b](Target.md)');
+  });
+
+  it('flags wikilink-unsafe targets', () => {
+    expect(hasUnsafeWikilinkTarget('Fold]]er/Index')).toBe(true);
+    expect(hasUnsafeWikilinkTarget('A|B')).toBe(true);
+    expect(hasUnsafeWikilinkTarget('Note#Head')).toBe(true);
+    expect(hasUnsafeWikilinkTarget('Plain/Title')).toBe(false);
   });
 
   it('falls back to bare-title markdown target without a path', () => {
