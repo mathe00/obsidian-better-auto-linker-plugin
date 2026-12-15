@@ -289,6 +289,16 @@ export function prepareIndexForEntries(
   );
 }
 
+/** Whether `text` contains a `[` not preceded by a backslash escape. */
+function hasUnescapedBracket(text: string): boolean {
+  for (let at = text.indexOf('['); at !== -1; at = text.indexOf('[', at + 1)) {
+    if (text[at - 1] !== '\\') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Per-entries-array resolution maps, built once and reused across notes. */
 interface LinkedTargetMaps {
   readonly byPathNoExt: Map<string, string>;
@@ -524,6 +534,7 @@ function existingLinkedEntryPaths(
   // later on the line still parse (judge R2 R2A-03/R2A-04).
   let angleDeadUntil = -1;
   let quoteDeadUntil = -1;
+  let quoteDeadChar = '';
   while (markdownCursor < body.length) {
     const openBracket = body.indexOf('[', markdownCursor);
     if (openBracket === -1) {
@@ -540,6 +551,10 @@ function existingLinkedEntryPaths(
     const lineEnd = markdownLineEnd;
     let labelClose = -1;
     for (let at = openBracket + 1; at + 1 < lineEnd; at += 1) {
+      if (body[at] === '\\') {
+        at += 1;
+        continue;
+      }
       if (body[at] === ']' && body[at + 1] === '(') {
         labelClose = at;
         break;
@@ -572,10 +587,14 @@ function existingLinkedEntryPaths(
       }
       if (gt !== -1) {
         const candidate = body.slice(at + 1, gt);
-        if (candidate.includes('[')) {
+        if (hasUnescapedBracket(candidate)) {
           // That '>' belongs to a nested valid link (R3A-01): this
-          // attempt is invalid - retry so the nested link parses.
-          failAdvance = labelClose + 2;
+          // attempt is invalid. Retry at the LAST '[' before '>' -
+          // the only nested opener whose destination can end at
+          // this '>' without containing another '[' - instead of
+          // rescanning every nested attempt to the same '>'
+          // (judge R4 S1, quadratic on repeated nested attempts).
+          failAdvance = body.lastIndexOf('[', gt);
         } else {
           rawTarget = candidate;
           at = gt + 1;
@@ -604,9 +623,15 @@ function existingLinkedEntryPaths(
         // Destination ran to end-of-line without closing: no later
         // '[' on this line can complete either - skip the line.
         failAdvance = lineEnd + 1;
-      } else if (rawTarget.includes('[') || rawTarget.includes('(')) {
-        // Invalid destination containing bracket/paren opens: later
-        // brackets inside this token share its delimiter fate.
+      } else if (hasUnescapedBracket(rawTarget)) {
+        // Invalid destination containing a nested opener: retry at
+        // the LAST '[' inside the token - the only inner bracket
+        // whose own destination can end at this token's delimiter
+        // (judge R4 R4A-02). Escaped \[ is filename text, not an opener.
+        failAdvance = body.lastIndexOf('[', destTokenEnd);
+      } else if (rawTarget.includes('(')) {
+        // Invalid destination containing a paren open (no bracket):
+        // later brackets inside this token share its delimiter fate.
         failAdvance = destTokenEnd + 1;
       }
     }
@@ -623,13 +648,17 @@ function existingLinkedEntryPaths(
     }
     const quote = body[at];
     if (quote === '"' || quote === "'") {
-      if (at < quoteDeadUntil) {
+      // Dead-quote memo is keyed by the quote CHARACTER (judge R4
+      // S3): a broken double-quoted title must not kill a later
+      // valid single-quoted title on the same line.
+      if (at < quoteDeadUntil && quote === quoteDeadChar) {
         markdownCursor = afterDestFailAdvance;
         continue;
       }
       const closeQuote = body.indexOf(quote, at + 1);
       if (closeQuote === -1 || closeQuote >= lineEnd) {
         quoteDeadUntil = lineEnd;
+        quoteDeadChar = quote;
         markdownCursor = labelClose + 2;
         continue;
       }

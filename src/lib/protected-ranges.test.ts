@@ -84,6 +84,22 @@ describe('computeProtectedRanges', () => {
     expect(isProtected(titled, titled.indexOf('plain'))).toBe(false);
   });
 
+  it('protects labels nested beyond the old depth cap and references (judge R4)', () => {
+    const deep =
+      '[a [b [c [d [e [f [g [h [i] h] g] f] e] d] c] b] a](dest) plain';
+    expect(isProtected(deep, deep.indexOf('dest'))).toBe(true);
+    expect(isProtected(deep, deep.indexOf('plain'))).toBe(false);
+    const reference = '[Café [x] y][ref] plain';
+    expect(isProtected(reference, reference.indexOf('Café'))).toBe(true);
+    expect(isProtected(reference, reference.indexOf('plain'))).toBe(false);
+    const escapedClose = '[a Café \\] b](dest) plain';
+    expect(isProtected(escapedClose, escapedClose.indexOf('Café'))).toBe(true);
+    expect(isProtected(escapedClose, escapedClose.indexOf('dest'))).toBe(true);
+    expect(isProtected(escapedClose, escapedClose.indexOf('plain'))).toBe(
+      false
+    );
+  });
+
   it('protects markdown links and images', () => {
     const text = 'a [label](target.md) and ![alt](img.png)';
     expect(isProtected(text, text.indexOf('label'))).toBe(true);

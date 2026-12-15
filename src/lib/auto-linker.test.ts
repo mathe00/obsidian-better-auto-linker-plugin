@@ -425,6 +425,16 @@ describe('processNoteContent', () => {
     });
     expect(performance.now() - startManyMd).toBeLessThan(2500);
     expect(manyMd.content).toContain('[[Café|cafe]]');
+    // Angle attempts nested to a single far '>' (judge R4 S1):
+    // each failed candidate must not rescan to the same '>'.
+    const startAngle = performance.now();
+    const nestedAngle = processNoteContent({
+      content: '[x](<a [y](<b '.repeat(4000) + '> cafe here',
+      entries: INDEX,
+      settings,
+    });
+    expect(performance.now() - startAngle).toBeLessThan(2500);
+    expect(nestedAngle.content).toContain('[[Café|cafe]]');
   });
 
   it('covers linear-scan edge branches for existing links (coverage)', () => {
@@ -558,6 +568,38 @@ describe('processNoteContent', () => {
     });
     expect(performance.now() - start).toBeLessThan(2500);
     expect(result.linksCreated).toBe(20_000);
+  });
+
+  it('retries nested brackets inside failed destinations (judge R4)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    // Non-angle token containing a nested valid link (R4A-02).
+    const tokenNested = processNoteContent({
+      content: '[x](bad[y](Places/Café.md) cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(tokenNested.changed).toBe(false);
+    // Broken double-quoted title must not kill a later valid
+    // single-quoted title on the same line (S3).
+    const quoteConflation = processNoteContent({
+      content: `[a](dest "oops) [b](Places/Café.md 't') cafe`,
+      entries: INDEX,
+      settings,
+    });
+    expect(quoteConflation.changed).toBe(false);
+    // Escaped \[ in an angle destination is filename text, not a
+    // nested link: the outer destination owns the '>' (R4A-06).
+    const escapedAngle = processNoteContent({
+      content: '[x](<a \\[y](Work/Other.md) > other',
+      entries: [{ title: 'Other', path: 'Work/Other.md' }],
+      settings,
+    });
+    expect(escapedAngle.content).toBe(
+      '[x](<a \\[y](Work/Other.md) > [[Other|other]]'
+    );
   });
 
   it('counts an existing section link as the first occurrence (S1)', () => {
