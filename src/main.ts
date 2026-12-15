@@ -6,7 +6,7 @@
  * modules under `lib/` and is unit-tested without mocks.
  */
 
-import { MarkdownView, Modal, Notice, Plugin, TFile, type App } from 'obsidian';
+import { MarkdownView, Notice, Plugin, TFile } from 'obsidian';
 import {
   cloneSettings,
   createExcludedFolderPredicate,
@@ -20,7 +20,6 @@ import {
   processNoteContent,
   type NoteIndexEntry,
   type ProcessNoteResult,
-  type ProcessedMatchDetail,
 } from './lib/auto-linker';
 import {
   captureSnapshotContent,
@@ -32,7 +31,13 @@ import {
 import { isAutoLinkOptOutValue } from './lib/opt-out';
 import type { PreparedTitleIndex } from './lib/matcher';
 import { parseNoteFrontmatter } from './lib/note-metadata';
-import { buildLink } from './lib/link-builder';
+import {
+  ActiveNotePreviewModal,
+  UndoConfirmModal,
+  VaultConfirmModal,
+  VaultPreviewModal,
+  type VaultPreviewRow,
+} from './ui/modals';
 import { AutoLinkerSettingTab } from './settings';
 
 /** Everything one command run needs, frozen at run start. */
@@ -45,13 +50,6 @@ interface IndexBundle {
   readonly settings: AutoLinkerSettings;
   /** Titles owned by more than one entry (duplicate basenames). */
   readonly duplicateTitles: readonly string[];
-}
-
-/** One changed note found by a dry-run vault scan. */
-interface VaultPreviewRow {
-  readonly file: TFile;
-  readonly linksCreated: number;
-  readonly titles: readonly string[];
 }
 
 /**
@@ -402,6 +400,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       dry.details,
       bundle.settings,
       bundle.duplicateTitles,
+      bundle.prepared.ambiguousTerms,
       (selected) => {
         void this.applyActiveNote(activeFile, bundle, selected);
       }
@@ -738,427 +737,5 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     } else {
       new Notice(summary);
     }
-  }
-}
-
-/**
- * Simple confirm/cancel dialog guarding the destructive vault-wide run.
- * Button order is deliberate: Cancel is created first (and receives the
- * initial focus), so Enter can never trigger the destructive action by
- * default. Verified in the rendered audit capture (2026-12-14).
- */
-class VaultConfirmModal extends Modal {
-  constructor(
-    app: App,
-    private readonly noteCount: number,
-    private readonly excludedCount: number,
-    private readonly onConfirm: () => void
-  ) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    this.contentEl.createEl('h2', { text: 'Auto-link entire vault?' });
-    this.contentEl.createEl('p', {
-      text:
-        `${this.noteCount} eligible notes will be scanned and matching ` +
-        'titles converted into links. Code blocks, existing links and ' +
-        'frontmatter are never touched.' +
-        (this.excludedCount > 0
-          ? ` ${this.excludedCount} note(s) in excluded folders will be skipped.`
-          : ''),
-    });
-    this.contentEl.createEl('p', {
-      text:
-        'Files are rewritten on disk. Afterwards, the "Undo last ' +
-        'auto-link run" command restores every changed note to its ' +
-        'pre-run content (this session only) — a backup or version ' +
-        'control still protects against much older mistakes.',
-    });
-    this.contentEl.createEl('p', {
-      text: 'Tip: click the progress notice to stop the run early.',
-    });
-
-    const buttons = this.contentEl.createDiv();
-    buttons.style.display = 'flex';
-    buttons.style.justifyContent = 'flex-end';
-    buttons.style.gap = '8px';
-
-    const cancel = buttons.createEl('button', { text: 'Cancel' });
-    cancel.addEventListener('click', () => {
-      this.close();
-    });
-
-    const confirm = buttons.createEl('button', {
-      text: 'Run auto-linker',
-      cls: 'mod-cta',
-    });
-    confirm.addEventListener('click', () => {
-      this.close();
-      this.onConfirm();
-    });
-  }
-
-  override onClose(): void {
-    this.contentEl.empty();
-  }
-}
-
-/**
- * Shared Cancel/Apply button row for preview modals. Cancel is created
- * first (initial focus), so Enter can never apply by default - the same
- * deliberate order as the vault confirmation dialog.
- */
-function addCancelApplyButtons(
-  container: HTMLElement,
-  applyText: string,
-  onApply: () => void,
-  onCancel: () => void
-): void {
-  container.style.display = 'flex';
-  container.style.justifyContent = 'flex-end';
-  container.style.gap = '8px';
-  const cancel = container.createEl('button', { text: 'Cancel' });
-  cancel.addEventListener('click', () => {
-    onCancel();
-  });
-  const apply = container.createEl('button', {
-    text: applyText,
-    cls: 'mod-cta',
-  });
-  apply.addEventListener('click', () => {
-    onApply();
-  });
-}
-
-/** Creates a checked checkbox input suitable for preview rows. */
-function createCheckbox(): HTMLInputElement {
-  const box = document.createElement('input');
-  box.type = 'checkbox';
-  box.checked = true;
-  return box;
-}
-
-/** Scrollable selection list used by both preview modals. */
-function createSelectionList(container: HTMLElement): HTMLDivElement {
-  const list = container.createDiv();
-  list.style.maxHeight = '300px';
-  list.style.overflowY = 'auto';
-  list.style.display = 'flex';
-  list.style.flexDirection = 'column';
-  list.style.gap = '4px';
-  list.style.margin = '8px 0';
-  return list;
-}
-
-/**
- * Preview for the active note: one checkbox per target title (all
- * checked), occurrence counts, and a sample of the text that would be
- * linked. Applying re-matches inside `vault.process` restricted to the
- * selected titles, so the preview can never write stale offsets.
- */
-class ActiveNotePreviewModal extends Modal {
-  private readonly groups: Array<{
-    readonly title: string;
-    readonly count: number;
-    readonly sample: string;
-    readonly example: string;
-  }>;
-  private readonly checkboxes: HTMLInputElement[] = [];
-  private readonly duplicateTitles: ReadonlySet<string>;
-
-  constructor(
-    app: App,
-    details: readonly ProcessedMatchDetail[],
-    settings: AutoLinkerSettings,
-    duplicateTitles: readonly string[],
-    private readonly onApply: (selected: ReadonlySet<string>) => void
-  ) {
-    super(app);
-    this.duplicateTitles = new Set(duplicateTitles);
-    const byTitle = new Map<
-      string,
-      { count: number; sample: string; example: string }
-    >();
-    for (const detail of details) {
-      const group = byTitle.get(detail.title);
-      if (group === undefined) {
-        // Render the example with the REAL configured syntax (and the
-        // real resolved target for markdown/qualified wikilinks), never
-        // a hardcoded [[Title]] that misrepresents the output.
-        const example = buildLink(
-          {
-            start: 0,
-            end: detail.matchedText.length,
-            title: detail.title,
-            matchedText: detail.matchedText,
-          },
-          detail.targetPath,
-          settings,
-          {
-            qualifiedTarget: detail.qualifiedTarget,
-            escapePipeForTable: detail.inTable,
-          }
-        );
-        byTitle.set(detail.title, {
-          count: 1,
-          sample: detail.matchedText,
-          example,
-        });
-      } else {
-        byTitle.set(detail.title, {
-          count: group.count + 1,
-          sample: group.sample,
-          example: group.example,
-        });
-      }
-    }
-    this.groups = [...byTitle.entries()].map(([title, group]) => ({
-      title,
-      count: group.count,
-      sample: group.sample,
-      example: group.example,
-    }));
-  }
-
-  override onOpen(): void {
-    this.contentEl.createEl('h2', { text: 'Create these links?' });
-    this.contentEl.createEl('p', {
-      text:
-        'Untick anything you do not want linked in this note, then ' +
-        'apply. Nothing has been changed yet.',
-    });
-    const duplicated = this.groups
-      .map((group) => group.title)
-      .filter((title) => this.duplicateTitles.has(title));
-    if (duplicated.length > 0) {
-      this.contentEl.createEl('p', {
-        text:
-          `“${duplicated.join('”, “')}” exist(s) in several folders; ` +
-          "links point to the copy in this note's folder when possible, " +
-          'otherwise the first by path order.',
-      });
-    }
-    const list = createSelectionList(this.contentEl);
-    for (const group of this.groups) {
-      const row = list.createDiv();
-      row.style.display = 'flex';
-      row.style.alignItems = 'center';
-      row.style.gap = '8px';
-      const box = createCheckbox();
-      this.checkboxes.push(box);
-      row.appendChild(box);
-      const label =
-        `"${group.sample}" → ${group.example}` +
-        ` (${group.count} occurrence(s))`;
-      row.createSpan({ text: label });
-    }
-    const buttons = this.contentEl.createDiv();
-    addCancelApplyButtons(
-      buttons,
-      'Apply selected',
-      () => {
-        const selected = new Set<string>();
-        this.groups.forEach((group, index) => {
-          if (this.checkboxes[index]?.checked === true) {
-            selected.add(group.title);
-          }
-        });
-        this.close();
-        if (selected.size === 0) {
-          new Notice('No links selected — nothing applied.');
-          return;
-        }
-        this.onApply(selected);
-      },
-      () => {
-        this.close();
-      }
-    );
-  }
-
-  override onClose(): void {
-    this.contentEl.empty();
-  }
-}
-
-/**
- * Preview for a vault run: one checkbox per note that would change.
- * Applying re-runs matching per note inside `vault.process`, so edits
- * made after the scan are respected instead of overwritten.
- */
-class VaultPreviewModal extends Modal {
-  private readonly checkboxes: Array<{
-    readonly box: HTMLInputElement;
-    readonly row: VaultPreviewRow;
-  }> = [];
-
-  constructor(
-    app: App,
-    private readonly rows: readonly VaultPreviewRow[],
-    private readonly info: {
-      readonly eligibleCount: number;
-      readonly excludedCount: number;
-      readonly optedOutCount: number;
-      readonly failedCount: number;
-      readonly ambiguousTerms: readonly string[];
-      readonly duplicateTitles: readonly string[];
-    },
-    private readonly onApply: (selected: readonly TFile[]) => void
-  ) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    const totalLinks = this.rows.reduce(
-      (sum, row) => sum + row.linksCreated,
-      0
-    );
-    this.contentEl.createEl('h2', { text: 'Auto-link vault — preview' });
-    const facts = [
-      `${this.rows.length} of ${this.info.eligibleCount} eligible note(s) would change (${totalLinks} link(s) total).`,
-    ];
-    if (this.info.excludedCount > 0) {
-      facts.push(
-        `${this.info.excludedCount} note(s) in excluded folders are skipped.`
-      );
-    }
-    if (this.info.optedOutCount > 0) {
-      facts.push(`${this.info.optedOutCount} note(s) opt out via frontmatter.`);
-    }
-    if (this.info.failedCount > 0) {
-      facts.push(`${this.info.failedCount} note(s) could not be read.`);
-    }
-    if (this.info.ambiguousTerms.length > 0) {
-      facts.push(
-        `${this.info.ambiguousTerms.length} ambiguous term(s) ` +
-          `(${this.info.ambiguousTerms.slice(0, 3).join(', ')}): exact ` +
-          'note titles win over aliases; remaining collisions resolve ' +
-          'to the first note by path order.'
-      );
-    }
-    if (this.info.duplicateTitles.length > 0) {
-      const shown = this.info.duplicateTitles.slice(0, 3).join(', ');
-      const extra =
-        this.info.duplicateTitles.length > 3
-          ? ` +${this.info.duplicateTitles.length - 3} more`
-          : '';
-      facts.push(
-        `${this.info.duplicateTitles.length} title(s) exist in several ` +
-          `folders (${shown}${extra}): links point to the copy in the ` +
-          "source note's folder when possible, otherwise the first " +
-          'by path order.'
-      );
-    }
-    this.contentEl.createEl('p', { text: facts.join(' ') + ' ' });
-    this.contentEl.createEl('p', {
-      text:
-        'Untick notes to leave them untouched. Files are rewritten on ' +
-        'disk when you apply; the "Undo last auto-link run" command can ' +
-        'restore them afterwards (this session).',
-    });
-
-    const bulkRow = this.contentEl.createDiv();
-    bulkRow.style.display = 'flex';
-    bulkRow.style.gap = '8px';
-    const selectAll = bulkRow.createEl('button', { text: 'Select all' });
-    selectAll.addEventListener('click', () => {
-      for (const entry of this.checkboxes) {
-        entry.box.checked = true;
-      }
-    });
-    const selectNone = bulkRow.createEl('button', { text: 'None' });
-    selectNone.addEventListener('click', () => {
-      for (const entry of this.checkboxes) {
-        entry.box.checked = false;
-      }
-    });
-
-    const list = createSelectionList(this.contentEl);
-    for (const row of this.rows) {
-      const line = list.createDiv();
-      line.style.display = 'flex';
-      line.style.alignItems = 'center';
-      line.style.gap = '8px';
-      const box = createCheckbox();
-      this.checkboxes.push({ box, row });
-      line.appendChild(box);
-      const shownTitles = row.titles.slice(0, 3).join(', ');
-      const extra =
-        row.titles.length > 3 ? ` +${row.titles.length - 3} more` : '';
-      line.createSpan({
-        text: `${row.file.path} — ${row.linksCreated} link(s) (${shownTitles}${extra})`,
-      });
-    }
-
-    const buttons = this.contentEl.createDiv();
-    addCancelApplyButtons(
-      buttons,
-      'Apply selected',
-      () => {
-        const selected = this.checkboxes
-          .filter((entry) => entry.box.checked)
-          .map((entry) => entry.row.file);
-        this.close();
-        if (selected.length === 0) {
-          new Notice('No notes selected — nothing applied.');
-          return;
-        }
-        this.onApply(selected);
-      },
-      () => {
-        this.close();
-      }
-    );
-  }
-
-  override onClose(): void {
-    this.contentEl.empty();
-  }
-}
-
-/** Confirmation for restoring the last run's snapshot. */
-class UndoConfirmModal extends Modal {
-  constructor(
-    app: App,
-    private readonly noteCount: number,
-    private readonly truncated: boolean,
-    private readonly onConfirm: () => void
-  ) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    this.contentEl.createEl('h2', { text: 'Undo last auto-link run?' });
-    this.contentEl.createEl('p', {
-      text:
-        `${this.noteCount} note(s) will be restored to exactly what ` +
-        'they contained before the last auto-link run. Edits made to ' +
-        'those notes since the run will be overwritten.',
-    });
-    if (this.truncated) {
-      this.contentEl.createEl('p', {
-        text:
-          'Warning: that run exceeded the undo size cap, so only the ' +
-          'first changed notes were snapshotted. Later notes from ' +
-          'that run cannot be restored by this command.',
-      });
-    }
-    const buttons = this.contentEl.createDiv();
-    addCancelApplyButtons(
-      buttons,
-      'Restore notes',
-      () => {
-        this.close();
-        this.onConfirm();
-      },
-      () => {
-        this.close();
-      }
-    );
-  }
-
-  override onClose(): void {
-    this.contentEl.empty();
   }
 }
