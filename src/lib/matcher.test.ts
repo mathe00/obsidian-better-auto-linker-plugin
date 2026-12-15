@@ -39,6 +39,19 @@ describe('findTitleMatches', () => {
     expect(matches[0]?.title).toBe('Machine Learning');
   });
 
+  it('longest title wins the same-start tie-break', () => {
+    // Both titles match at the SAME offset with different lengths: the
+    // overlap pass must keep the longer one (matcher.ts tie-break).
+    const body = 'study Machine Learning now';
+    const matches = match(body, ['Machine', 'Machine Learning']);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.title).toBe('Machine Learning');
+    expect(matches[0]?.matchedText).toBe('Machine Learning');
+    expect(body.slice(matches[0]?.start, matches[0]?.end)).toBe(
+      'Machine Learning'
+    );
+  });
+
   it('is accent-insensitive when enabled (composed source)', () => {
     const matches = match('je vais au cafe ce soir', ['Café']);
     expect(matches).toHaveLength(1);
@@ -58,6 +71,16 @@ describe('findTitleMatches', () => {
       ignoreAccents: false,
     });
     expect(matches).toHaveLength(0);
+  });
+
+  it('matches with exact accents when ignoreAccents is false', () => {
+    // Positive accent-sensitive match: exercises the identity search layer
+    // (toOriginalEndExclusive) that the negative case above never reaches.
+    const body = 'meet at the Café now';
+    const matches = match(body, ['Café'], { ignoreAccents: false });
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.matchedText).toBe('Café');
+    expect(body.slice(matches[0]?.start, matches[0]?.end)).toBe('Café');
   });
 
   it('never links inside a longer word', () => {

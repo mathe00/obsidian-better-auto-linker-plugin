@@ -34,6 +34,19 @@ describe('computeProtectedRanges', () => {
     expect(isProtected(text, text.indexOf('rest'))).toBe(true);
   });
 
+  it('does not open a backtick fence whose info string contains a backtick', () => {
+    // CommonMark: info strings of backtick fences may not contain backticks,
+    // so this line is not a fence opener and the following text stays open.
+    const text = '```bad`tick\nCafé\n';
+    expect(isProtected(text, text.indexOf('Café'))).toBe(false);
+  });
+
+  it('opens a tilde fence whose info string contains a backtick', () => {
+    const text = '~~~info`x\nCafé\n~~~\nout Café';
+    expect(isProtected(text, text.indexOf('Café'))).toBe(true);
+    expect(isProtected(text, text.lastIndexOf('Café'))).toBe(false);
+  });
+
   it('protects inline single-backtick code spans', () => {
     const text = 'see `Project X` now';
     expect(isProtected(text, text.indexOf('Project'))).toBe(true);
@@ -48,6 +61,18 @@ describe('computeProtectedRanges', () => {
     const text = 'go to [[Project X|project]] now';
     expect(isProtected(text, text.indexOf('project]]') - 2)).toBe(true);
     expect(isProtected(text, 0)).toBe(false);
+  });
+
+  it('protects to end of file on an unterminated wikilink', () => {
+    const text = 'see [[Project X and more text';
+    expect(isProtected(text, text.indexOf('Project'))).toBe(true);
+  });
+
+  it('ignores stray closers with no opener', () => {
+    const strayWiki = 'a ]] b Café';
+    expect(isProtected(strayWiki, strayWiki.indexOf('Café'))).toBe(false);
+    const strayComment = 'a --> b Café';
+    expect(isProtected(strayComment, strayComment.indexOf('Café'))).toBe(false);
   });
 
   it('protects markdown links and images', () => {

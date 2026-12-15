@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  SNAPSHOT_MAX_BYTES,
   captureSnapshotContent,
   createSnapshotCollector,
   discardSnapshotContent,
@@ -339,13 +340,39 @@ describe('processNoteContent', () => {
     expect(multiLine.changed).toBe(true);
   });
 
-  it('captures snapshots up to the cap and discards by path', () => {
+  it('captures and discards snapshots by path', () => {
     const collector = createSnapshotCollector();
     captureSnapshotContent(collector, 'A.md', 'hello');
     expect(collector.contents.get('A.md')).toBe('hello');
     discardSnapshotContent(collector, 'A.md');
     expect(collector.contents.has('A.md')).toBe(false);
     expect(collector.bytes).toBe(0);
+  });
+
+  it('marks the snapshot truncated when the byte cap would be exceeded', () => {
+    // Poke the public byte counter near the cap instead of allocating a
+    // ~17M-char string: 'ab' accounts 4 bytes, only 2 remain.
+    const collector = createSnapshotCollector();
+    collector.bytes = SNAPSHOT_MAX_BYTES - 2;
+    captureSnapshotContent(collector, 'A.md', 'ab');
+    expect(collector.truncated).toBe(true);
+    expect(collector.contents.size).toBe(0);
+  });
+
+  it('ignores captures after truncation and discards of unknown paths', () => {
+    const collector = createSnapshotCollector();
+    collector.bytes = SNAPSHOT_MAX_BYTES - 2;
+    captureSnapshotContent(collector, 'A.md', 'ab');
+    expect(collector.truncated).toBe(true);
+    captureSnapshotContent(collector, 'B.md', 'hi');
+    expect(collector.contents.has('B.md')).toBe(false);
+    discardSnapshotContent(collector, 'missing.md');
+    expect(collector.contents.size).toBe(0);
+    const nonempty = createSnapshotCollector();
+    captureSnapshotContent(nonempty, 'A.md', 'hello');
+    discardSnapshotContent(nonempty, 'missing.md');
+    expect(nonempty.contents.size).toBe(1);
+    expect(nonempty.bytes).toBe(10);
   });
 
   it('skips heading lines when skipHeadings is on', () => {

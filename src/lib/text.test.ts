@@ -40,6 +40,18 @@ describe('splitFrontmatter', () => {
     });
   });
 
+  it('treats a lone opening fence at EOF as plain content', () => {
+    // The fence regex's `$` alternative: content is exactly the fence.
+    expect(splitFrontmatter('---')).toEqual({
+      frontmatter: '',
+      body: '---',
+    });
+    expect(splitFrontmatter('---  ')).toEqual({
+      frontmatter: '',
+      body: '---  ',
+    });
+  });
+
   it('treats an unterminated fence as plain content', () => {
     const content = '---\nkey: value\nno closing fence';
     expect(splitFrontmatter(content)).toEqual({
