@@ -5,8 +5,10 @@ import {
   createDefaultSettings,
   isPathExcluded,
   normalizeExcludedFolders,
+  normalizeIgnoredTitles,
   normalizePluginSettings,
   parseExcludedFoldersText,
+  parseIgnoredTitlesText,
 } from './types';
 
 describe('normalizePluginSettings', () => {
@@ -19,7 +21,8 @@ describe('normalizePluginSettings', () => {
 
   it('accepts valid complete settings', () => {
     const saved = {
-      linkType: 'markdown',
+      ...createDefaultSettings(),
+      linkType: 'markdown' as const,
       preserveCase: false,
       ignoreAccents: false,
       skipSelfReferences: false,
@@ -110,5 +113,69 @@ describe('normalizePluginSettings', () => {
     expect(result.linkType).toBe('wikilink');
     expect(Object.hasOwn(result, 'pageSize')).toBe(false);
     expect(Object.hasOwn(result, 'noteTitlesCache')).toBe(false);
+  });
+
+  it('defaults the v2.1 settings sensibly', () => {
+    const defaults = createDefaultSettings();
+    expect(defaults.includeAliases).toBe(true);
+    expect(defaults.minimumTitleLength).toBe(2);
+    expect(defaults.ignoredTitles).toEqual([]);
+    expect(defaults.skipHeadings).toBe(false);
+    expect(defaults.firstOccurrenceOnly).toBe(false);
+    expect(defaults.previewBeforeApply).toBe(true);
+  });
+
+  it('validates minimumTitleLength as an integer in range', () => {
+    expect(
+      normalizePluginSettings({ minimumTitleLength: 5 }).minimumTitleLength
+    ).toBe(5);
+    expect(
+      normalizePluginSettings({ minimumTitleLength: 0 }).minimumTitleLength
+    ).toBe(2);
+    expect(
+      normalizePluginSettings({ minimumTitleLength: 11 }).minimumTitleLength
+    ).toBe(2);
+    expect(
+      normalizePluginSettings({ minimumTitleLength: 2.5 }).minimumTitleLength
+    ).toBe(2);
+    expect(
+      normalizePluginSettings({ minimumTitleLength: '3' }).minimumTitleLength
+    ).toBe(2);
+  });
+
+  it('coerces malformed v2.1 booleans to defaults', () => {
+    const result = normalizePluginSettings({
+      includeAliases: 'yes',
+      skipHeadings: 1,
+      previewBeforeApply: null,
+    });
+    expect(result.includeAliases).toBe(true);
+    expect(result.skipHeadings).toBe(false);
+    expect(result.previewBeforeApply).toBe(true);
+  });
+
+  it('sanitizes ignored titles (trim, dedupe case-insensitively, keep spaces)', () => {
+    expect(
+      normalizeIgnoredTitles([
+        ' TODO ',
+        'todo',
+        '',
+        42,
+        'Machine Learning',
+        null,
+      ])
+    ).toEqual(['TODO', 'Machine Learning']);
+    expect(normalizeIgnoredTitles('TODO')).toEqual([]);
+    expect(
+      normalizePluginSettings({ ignoredTitles: 'x' }).ignoredTitles
+    ).toEqual([]);
+  });
+
+  it('parses the ignored-titles textarea (one term per line)', () => {
+    expect(parseIgnoredTitlesText('TODO\n\n Introduction \n')).toEqual([
+      'TODO',
+      'Introduction',
+    ]);
+    expect(parseIgnoredTitlesText('')).toEqual([]);
   });
 });

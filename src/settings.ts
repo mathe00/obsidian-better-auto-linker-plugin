@@ -17,9 +17,12 @@ import {
 import { type App } from 'obsidian';
 import {
   LINK_TYPES,
+  MINIMUM_TITLE_LENGTH_MAX,
+  MINIMUM_TITLE_LENGTH_MIN,
   createDefaultSettings,
   isLinkType,
   parseExcludedFoldersText,
+  parseIgnoredTitlesText,
   type AutoLinkerSettings,
   type LinkType,
 } from './types';
@@ -38,6 +41,9 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
   /** Debounce/commit state for the Excluded Folders textarea. */
   private excludedFoldersTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingExcludedText: string | null = null;
+  /** Debounce/commit state for the Ignored Titles textarea. */
+  private ignoredTitlesTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingIgnoredText: string | null = null;
   /** Disarm timer for the two-click Restore-defaults confirmation. */
   private resetDisarmTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -50,6 +56,12 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
   private ignoreAccentsToggle: ToggleComponent | null = null;
   private skipSelfReferencesToggle: ToggleComponent | null = null;
   private excludedFoldersText: TextAreaComponent | null = null;
+  private includeAliasesToggle: ToggleComponent | null = null;
+  private minimumLengthDropdown: DropdownComponent | null = null;
+  private skipHeadingsToggle: ToggleComponent | null = null;
+  private firstOccurrenceToggle: ToggleComponent | null = null;
+  private previewToggle: ToggleComponent | null = null;
+  private ignoredTitlesText: TextAreaComponent | null = null;
   /**
    * Serialization queue for settings writes: overlapping whole-object
    * writes to data.json could otherwise complete out of order, and a
@@ -70,6 +82,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
    */
   override hide(): void {
     this.flushExcludedFolders();
+    this.flushIgnoredTitles();
     if (this.resetDisarmTimer !== null) {
       clearTimeout(this.resetDisarmTimer);
       this.resetDisarmTimer = null;
@@ -84,9 +97,15 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
 
     this.addLinkTypeSetting();
     this.addPreserveCaseSetting();
+    this.addIncludeAliasesSetting();
+    this.addMinimumTitleLengthSetting();
     this.addIgnoreAccentsSetting();
     this.addSkipSelfReferencesSetting();
+    this.addSkipHeadingsSetting();
+    this.addFirstOccurrenceOnlySetting();
+    this.addPreviewBeforeApplySetting();
     this.addExcludedFoldersSetting();
+    this.addIgnoredTitlesSetting();
     this.addResetSettingsSetting();
 
     containerEl.createEl('hr');
@@ -152,6 +171,12 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
     this.ignoreAccentsToggle?.setValue(settings.ignoreAccents);
     this.skipSelfReferencesToggle?.setValue(settings.skipSelfReferences);
     this.excludedFoldersText?.setValue(settings.excludedFolders.join('\n'));
+    this.includeAliasesToggle?.setValue(settings.includeAliases);
+    this.minimumLengthDropdown?.setValue(String(settings.minimumTitleLength));
+    this.skipHeadingsToggle?.setValue(settings.skipHeadings);
+    this.firstOccurrenceToggle?.setValue(settings.firstOccurrenceOnly);
+    this.previewToggle?.setValue(settings.previewBeforeApply);
+    this.ignoredTitlesText?.setValue(settings.ignoredTitles.join('\n'));
   }
 
   private addLinkTypeSetting(): void {
@@ -202,6 +227,59 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       });
   }
 
+  private addIncludeAliasesSetting(): void {
+    new Setting(this.containerEl)
+      .setName('Include Aliases and Frontmatter Titles')
+      .setDesc(
+        'Also link frontmatter aliases (and the title property) of each note: typing an alias creates a link to the note, keeping the alias as display text.'
+      )
+      .addToggle((toggle) => {
+        this.includeAliasesToggle = toggle;
+        return toggle
+          .setValue(this.plugin.settings.includeAliases)
+          .onChange((value) => {
+            void this.persistSettings({
+              ...this.plugin.settings,
+              includeAliases: value,
+            });
+          });
+      });
+  }
+
+  private addMinimumTitleLengthSetting(): void {
+    new Setting(this.containerEl)
+      .setName('Minimum Title Length')
+      .setDesc(
+        'Shortest note title (or alias) that may be linked, in characters. Keeps one-letter titles from linking every matching word.'
+      )
+      .addDropdown((dropdown) => {
+        this.minimumLengthDropdown = dropdown;
+        for (
+          let length = MINIMUM_TITLE_LENGTH_MIN;
+          length <= MINIMUM_TITLE_LENGTH_MAX;
+          length += 1
+        ) {
+          dropdown.addOption(String(length), String(length));
+        }
+        return dropdown
+          .setValue(String(this.plugin.settings.minimumTitleLength))
+          .onChange((value) => {
+            const parsed = Number.parseInt(value, 10);
+            if (
+              !Number.isInteger(parsed) ||
+              parsed < MINIMUM_TITLE_LENGTH_MIN ||
+              parsed > MINIMUM_TITLE_LENGTH_MAX
+            ) {
+              return;
+            }
+            void this.persistSettings({
+              ...this.plugin.settings,
+              minimumTitleLength: parsed,
+            });
+          });
+      });
+  }
+
   private addIgnoreAccentsSetting(): void {
     new Setting(this.containerEl)
       .setName('Ignore Accents When Matching')
@@ -233,6 +311,61 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
             void this.persistSettings({
               ...this.plugin.settings,
               skipSelfReferences: value,
+            });
+          });
+      });
+  }
+
+  private addSkipHeadingsSetting(): void {
+    new Setting(this.containerEl)
+      .setName('Skip Heading Lines')
+      .setDesc('Never create links inside heading lines (# …).')
+      .addToggle((toggle) => {
+        this.skipHeadingsToggle = toggle;
+        return toggle
+          .setValue(this.plugin.settings.skipHeadings)
+          .onChange((value) => {
+            void this.persistSettings({
+              ...this.plugin.settings,
+              skipHeadings: value,
+            });
+          });
+      });
+  }
+
+  private addFirstOccurrenceOnlySetting(): void {
+    new Setting(this.containerEl)
+      .setName('Link First Occurrence Only')
+      .setDesc(
+        'Link only the first mention of each title per note, leaving later mentions as plain text.'
+      )
+      .addToggle((toggle) => {
+        this.firstOccurrenceToggle = toggle;
+        return toggle
+          .setValue(this.plugin.settings.firstOccurrenceOnly)
+          .onChange((value) => {
+            void this.persistSettings({
+              ...this.plugin.settings,
+              firstOccurrenceOnly: value,
+            });
+          });
+      });
+  }
+
+  private addPreviewBeforeApplySetting(): void {
+    new Setting(this.containerEl)
+      .setName('Preview Before Applying')
+      .setDesc(
+        'Show a reviewable preview (per title for one note, per note for the vault) before any file is rewritten. Turn off to apply immediately.'
+      )
+      .addToggle((toggle) => {
+        this.previewToggle = toggle;
+        return toggle
+          .setValue(this.plugin.settings.previewBeforeApply)
+          .onChange((value) => {
+            void this.persistSettings({
+              ...this.plugin.settings,
+              previewBeforeApply: value,
             });
           });
       });
@@ -314,7 +447,74 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       } else {
         const area = this.excludedFoldersText;
         area?.setValue(text);
-        if (area?.inputEl.isConnected) {
+        if (area?.inputEl.isConnected === true) {
+          area.inputEl.focus();
+        }
+      }
+    });
+  }
+
+  private addIgnoredTitlesSetting(): void {
+    new Setting(this.containerEl)
+      .setName('Ignored Titles')
+      .setDesc(
+        'Words that are never turned into links, even when a note has that title — one per line. Matching follows the accent/case settings above.'
+      )
+      .addTextArea((text) => {
+        this.ignoredTitlesText = text;
+        text
+          .setPlaceholder('TODO\nIntroduction')
+          .setValue(this.plugin.settings.ignoredTitles.join('\n'))
+          .onChange((value) => {
+            this.scheduleIgnoredTitlesSave(value);
+          });
+        // Same commit-on-blur model as Excluded Folders.
+        text.inputEl.addEventListener('blur', () => {
+          this.flushIgnoredTitles();
+        });
+        return text;
+      });
+  }
+
+  /** Debounces Ignored Titles commits, mirroring the folders textarea. */
+  private scheduleIgnoredTitlesSave(value: string): void {
+    this.pendingIgnoredText = value;
+    if (this.ignoredTitlesTimer !== null) {
+      clearTimeout(this.ignoredTitlesTimer);
+    }
+    this.ignoredTitlesTimer = setTimeout(() => {
+      this.flushIgnoredTitles();
+    }, 600);
+  }
+
+  /** Commits pending Ignored Titles text; restores typed text on failure. */
+  private flushIgnoredTitles(): void {
+    if (this.ignoredTitlesTimer !== null) {
+      clearTimeout(this.ignoredTitlesTimer);
+      this.ignoredTitlesTimer = null;
+    }
+    if (this.pendingIgnoredText === null) {
+      return;
+    }
+    const text = this.pendingIgnoredText;
+    const titles = parseIgnoredTitlesText(text);
+    if (titles.join('\n') === this.plugin.settings.ignoredTitles.join('\n')) {
+      this.pendingIgnoredText = null;
+      return;
+    }
+    void this.persistSettings({
+      ...this.plugin.settings,
+      ignoredTitles: titles,
+    }).then((saved) => {
+      if (this.pendingIgnoredText !== text) {
+        return;
+      }
+      if (saved) {
+        this.pendingIgnoredText = null;
+      } else {
+        const area = this.ignoredTitlesText;
+        area?.setValue(text);
+        if (area?.inputEl.isConnected === true) {
           area.inputEl.focus();
         }
       }
@@ -389,8 +589,10 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       'YAML frontmatter (preserved verbatim).',
       'Fenced code blocks (``` or ~~~) and inline `code`.',
       'Existing wikilinks, embeds and markdown links/images.',
-      '$$math$$ blocks and HTML comments.',
-      "A note's own title (when Skip Self-references is enabled).",
+      '$$math$$ and $inline$ math, HTML tags, `%%comments%%` and hashtags.',
+      'Bare URLs and file paths (docs/spec.md stays untouched).',
+      "A note's own title and aliases (when Skip Self-references is enabled).",
+      'Notes carrying `better-auto-linker: off` in their frontmatter.',
     ];
     containerEl.createEl('ul', {}, (list) => {
       for (const item of protections) {
@@ -401,9 +603,12 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
     containerEl.createEl('h3', { text: 'Matching rules' });
     const rules = [
       'Longest titles win when several titles overlap.',
-      'Matching is case-insensitive (and accent-insensitive when enabled).',
+      'Matching is case-insensitive (and accent-insensitive when enabled), including ß→ss, œ→oe and curly apostrophes.',
       'Adjacent punctuation stays outside the created link.',
       'Whole words only: a title is never linked inside a longer word.',
+      'Frontmatter aliases and the title property match too (when enabled); exact titles beat aliases.',
+      'When a title exists in several folders, the copy in the source note folder wins.',
+      'Preview before applying, and undo the last run with the "Undo last auto-link run" command.',
     ];
     containerEl.createEl('ul', {}, (list) => {
       for (const item of rules) {

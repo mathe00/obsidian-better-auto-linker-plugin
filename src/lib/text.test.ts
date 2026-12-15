@@ -107,7 +107,45 @@ describe('stripAccentsWithMap', () => {
     expect(map[cIndex]).toBe(source.indexOf('c'));
   });
 
-  it('leaves ligatures like œ intact (they are not diacritics)', () => {
-    expect(stripAccentsWithMap('œuvre').text).toBe('œuvre');
+  it('folds ligatures like œ to their ASCII spelling', () => {
+    // So "oeuvre" typed in text can match a note titled "Œuvre".
+    expect(stripAccentsWithMap('œuvre').text).toBe('oeuvre');
+    expect(stripAccentsWithMap('Œuvre').text).toBe('OEuvre');
+  });
+
+  it('folds ß to ss while keeping every index mapped to the ß', () => {
+    const { text, map } = stripAccentsWithMap('Straße');
+    expect(text).toBe('Strasse');
+    expect(map).toHaveLength(text.length);
+    // Both folded 's' slots point back at the single original 'ß' (index 4).
+    expect(map[4]).toBe(4);
+    expect(map[5]).toBe(4);
+  });
+
+  it('folds curly apostrophes and non-breaking spaces to plain ones', () => {
+    expect(stripAccentsWithMap('l’amour').text).toBe("l'amour");
+    expect(stripAccentsWithMap('Machine\u00A0Learning').text).toBe(
+      'Machine Learning'
+    );
+    expect(stripAccentsWithMap('a\u2014b').text).toBe('a-b');
+  });
+
+  it('drops zero-width spaces without breaking the index invariant', () => {
+    const { text, map } = stripAccentsWithMap('ca\u200Bfé');
+    expect(text).toBe('cafe');
+    expect(map).toHaveLength(text.length);
+  });
+
+  it('keeps map.length === text.length over mixed samples', () => {
+    const samples = [
+      'Œuvre et Straße — l’amour',
+      '😀 café\u00A0thé',
+      'plain ASCII 123',
+      'Æsop\tfables',
+    ];
+    for (const sample of samples) {
+      const { text, map } = stripAccentsWithMap(sample);
+      expect(map).toHaveLength(text.length);
+    }
   });
 });

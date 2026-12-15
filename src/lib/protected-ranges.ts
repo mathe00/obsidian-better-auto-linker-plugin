@@ -149,10 +149,198 @@ function mathBlockRanges(text: string): TextRange[] {
   return ranges;
 }
 
-/** HTML comments `<!-- ... -->`. */
-function htmlCommentRanges(text: string): TextRange[] {
+/**
+ * Delimited spans tracked with a toggle scanner (`<!-- … -->`,
+ * `%% … %%`): an opener without its closer protects everything to the end
+ * of the note, exactly as a renderer would swallow that text (CommonMark
+ * HTML-block rule). A lazy regex pair-match would leave the tail of an
+ * unterminated comment linkable.
+ */
+function toggleDelimitedRanges(
+  text: string,
+  open: string,
+  close: string
+): TextRange[] {
   const ranges: TextRange[] = [];
-  for (const match of text.matchAll(/<!--[\s\S]*?-->/gu)) {
+  let openStart: number | undefined;
+  const tokenPattern = new RegExp(
+    `${escapeRegExpToken(open)}|${escapeRegExpToken(close)}`,
+    'gu'
+  );
+  for (const match of text.matchAll(tokenPattern)) {
+    if (open === close) {
+      // Symmetric delimiter (`%%`): tokens simply toggle in/out.
+      if (openStart === undefined) {
+        openStart = match.index;
+      } else {
+        ranges.push({ start: openStart, end: match.index + close.length });
+        openStart = undefined;
+      }
+    } else if (match[0] === open) {
+      openStart ??= match.index;
+    } else if (openStart !== undefined) {
+      ranges.push({ start: openStart, end: match.index + close.length });
+      openStart = undefined;
+    }
+  }
+  if (openStart !== undefined) {
+    ranges.push({ start: openStart, end: text.length });
+  }
+  return ranges;
+}
+
+/** Escapes a literal delimiter for embedding in a RegExp source. */
+function escapeRegExpToken(token: string): string {
+  return token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** HTML comments `<!-- ... -->` (unterminated ones run to EOF). */
+function htmlCommentRanges(text: string): TextRange[] {
+  return toggleDelimitedRanges(text, '<!--', '-->');
+}
+
+/** Obsidian comments `%% ... %%` (unterminated ones run to EOF). */
+function obsidianCommentRanges(text: string): TextRange[] {
+  return toggleDelimitedRanges(text, '%%', '%%');
+}
+
+/** HTML tags including attributes: `<span title="…">`, `</div>`, `<!DOCTYPE …>`. */
+function htmlTagRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  // A letter (or `/` after `<`) is required so prose comparisons such as
+  // `a < b > c` are not mistaken for tags.
+  for (const match of text.matchAll(
+    /<\/?[a-zA-Z][^\n>]*>|<![a-zA-Z][^\n>]*>/gu
+  )) {
+    ranges.push({
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+  return ranges;
+}
+
+/** Bare URLs and `www.` links that are not already inside a markdown link. */
+function bareUrlRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  const urlPattern = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>[\](){}|"']+/giu;
+  for (const match of text.matchAll(urlPattern)) {
+    ranges.push({
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+  return ranges;
+}
+
+/**
+ * Whether a whitespace-delimited token looks like a file path that must
+ * never be linkified: it carries a leading marker (`/`, `./`, `../`,
+ * `~/`) or has a `/` with a dotted final segment (`docs/spec.md`,
+ * `github.com/user/repo`). Prose slashes (`and/or`, `A/B testing`) have
+ * no dot in the final segment and stay linkable.
+ */
+function looksLikeFilePath(token: string): boolean {
+  if (
+    token.startsWith('/') ||
+    token.startsWith('./') ||
+    token.startsWith('../') ||
+    token.startsWith('~/')
+  ) {
+    return true;
+  }
+  const lastSlash = token.lastIndexOf('/');
+  if (lastSlash === -1) {
+    return false;
+  }
+  const lastSegment = token.slice(lastSlash + 1);
+  return lastSegment.includes('.');
+}
+
+/** Bare file paths (`~/src/app.ts`, `linker/liveLinker.ts`). */
+function filePathRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  const tokenPattern = /[\w.%~+-]+(?:\/[\w.%~+-]+)+\/?/gu;
+  for (const match of text.matchAll(tokenPattern)) {
+    const token = match[0];
+    if (!looksLikeFilePath(token)) {
+      continue;
+    }
+    // A token glued to a preceding word character is part of a longer
+    // word (e.g. the tail of a URL path already handled elsewhere).
+    const before = match.index > 0 ? text.charAt(match.index - 1) : '';
+    if (/[\p{L}\p{N}_]/u.test(before)) {
+      continue;
+    }
+    ranges.push({
+      start: match.index,
+      end: match.index + token.length,
+    });
+  }
+  return ranges;
+}
+
+/** Hashtags (`#project`, `#café`) - linking inside one would break the tag. */
+function hashtagRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  const tagPattern = /(?<![\p{L}\p{N}_/])#[\p{L}\p{N}_][\p{L}\p{N}_/-]*/gu;
+  for (const match of text.matchAll(tagPattern)) {
+    ranges.push({
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+  return ranges;
+}
+
+/**
+ * Reference-style links (`[text][ref]`, `[text][]`), footnote references
+ * (`[^id]`) and link reference definitions (`[ref]: destination` lines).
+ */
+function referenceLinkRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  const patterns = [
+    /\[[^\]\n]+\]\[[^\]\n]*\]/gu,
+    /\[\^[^\]\n]+\]/gu,
+    /^[ \t]{0,3}\[[^\]\n]+\]:[^\n]*/gmu,
+  ];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      ranges.push({
+        start: match.index,
+        end: match.index + match[0].length,
+      });
+    }
+  }
+  return ranges;
+}
+
+/**
+ * Inline math `$…$`. The content may neither start nor end with
+ * whitespace, which keeps currency text (`$5 and $10`) from pairing up
+ * into a fake math span.
+ */
+function inlineMathRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  for (const match of text.matchAll(/\$[^\s$\n](?:[^\n$]*?[^\s$\n])?\$/gu)) {
+    ranges.push({
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+  return ranges;
+}
+
+/** Options for {@link computeProtectedRanges}. */
+export interface ProtectedRangeOptions {
+  /** Also protect whole ATX heading lines (`# …` through end of line). */
+  readonly skipHeadings?: boolean | undefined;
+}
+
+/** ATX heading lines, protected only when headings are skipped. */
+function headingLineRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  for (const match of text.matchAll(/^[ \t]{0,3}#{1,6}[ \t]+[^\n]*/gmu)) {
     ranges.push({
       start: match.index,
       end: match.index + match[0].length,
@@ -167,14 +355,25 @@ function htmlCommentRanges(text: string): TextRange[] {
  * Ranges may legitimately overlap each other (an inline-code scan inside a
  * fenced block, say); callers only test intersection, so merging is useless.
  */
-export function computeProtectedRanges(text: string): TextRange[] {
+export function computeProtectedRanges(
+  text: string,
+  options?: ProtectedRangeOptions
+): TextRange[] {
   return [
     ...fencedCodeRanges(text),
     ...inlineCodeRanges(text),
     ...wikilinkRanges(text),
     ...markdownLinkRanges(text),
+    ...referenceLinkRanges(text),
     ...mathBlockRanges(text),
+    ...inlineMathRanges(text),
     ...htmlCommentRanges(text),
+    ...obsidianCommentRanges(text),
+    ...htmlTagRanges(text),
+    ...bareUrlRanges(text),
+    ...filePathRanges(text),
+    ...hashtagRanges(text),
+    ...(options?.skipHeadings === true ? headingLineRanges(text) : []),
   ];
 }
 

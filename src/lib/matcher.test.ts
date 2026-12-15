@@ -1,7 +1,7 @@
 /** Unit tests for the title matching engine. */
 
 import { describe, expect, it } from 'vitest';
-import { findTitleMatches } from './matcher';
+import { findTitleMatches, prepareTitleIndex } from './matcher';
 
 const SETTINGS_BASE = { ignoreAccents: true, skipSelfReferences: true };
 
@@ -10,10 +10,14 @@ function match(
   titles: readonly string[],
   overrides: Partial<Parameters<typeof findTitleMatches>[2]> = {}
 ) {
-  return findTitleMatches(body, new Set(titles), {
-    ...SETTINGS_BASE,
-    ...overrides,
-  });
+  return findTitleMatches(
+    body,
+    titles.map((title) => ({ term: title, title })),
+    {
+      ...SETTINGS_BASE,
+      ...overrides,
+    }
+  );
 }
 
 describe('findTitleMatches', () => {
@@ -88,8 +92,10 @@ describe('findTitleMatches', () => {
   });
 
   it('returns nothing on empty bodies or empty indexes', () => {
-    expect(findTitleMatches('', new Set(['X']), SETTINGS_BASE)).toEqual([]);
-    expect(findTitleMatches('x', new Set(), SETTINGS_BASE)).toEqual([]);
+    expect(
+      findTitleMatches('', [{ term: 'X', title: 'X' }], SETTINGS_BASE)
+    ).toEqual([]);
+    expect(findTitleMatches('x', [], SETTINGS_BASE)).toEqual([]);
   });
 
   it('resolves overlaps longest-first but keeps later standalone mentions', () => {
@@ -105,5 +111,95 @@ describe('findTitleMatches', () => {
       'Machine Learning',
     ]);
     expect(both.map((m) => m.title)).toEqual(['Machine Learning', 'Learning']);
+  });
+
+  it('matches an alias term and reports the canonical title', () => {
+    const matches = findTitleMatches(
+      'the coffeehouse scene',
+      [{ term: 'Coffeehouse', title: 'Café' }],
+      SETTINGS_BASE
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.title).toBe('Café');
+    expect(matches[0]?.matchedText).toBe('coffeehouse');
+  });
+
+  it('drops terms shorter than minimumTitleLength', () => {
+    const matches = match('the AI topic', ['AI', 'AI Topic'], {
+      minimumTitleLength: 3,
+    });
+    expect(matches.map((m) => m.title)).toEqual(['AI Topic']);
+  });
+
+  it('never matches ignored titles (accent-insensitively when enabled)', () => {
+    const matches = match('meet at the Café', ['Café'], {
+      ignoredTitles: ['cafe'],
+    });
+    expect(matches).toHaveLength(0);
+  });
+
+  it('skips aliases of the note itself when skipping self-references', () => {
+    const matches = findTitleMatches(
+      'my coffeehouse is called Café',
+      [
+        { term: 'Café', title: 'Café' },
+        { term: 'Coffeehouse', title: 'Café' },
+      ],
+      { ...SETTINGS_BASE, selfTitle: 'Café' }
+    );
+    expect(matches).toHaveLength(0);
+  });
+
+  it('matches ß-folded text through the search layer', () => {
+    const matches = match('the Strasse scene', ['Straße']);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.matchedText).toBe('Strasse');
+  });
+
+  it('matches curly apostrophes and NBSP through the search layer', () => {
+    const apostrophe = match('l’amour fou', ["L'amour"]);
+    expect(apostrophe).toHaveLength(1);
+    const nbsp = match('machine\u00A0learning today', ['Machine Learning']);
+    expect(nbsp).toHaveLength(1);
+    expect(nbsp[0]?.matchedText).toBe('machine\u00A0learning');
+  });
+});
+
+describe('prepareTitleIndex', () => {
+  it('reports ambiguous terms and keeps the first claimant', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'Project', title: 'Project' },
+        { term: 'Project', title: 'Other Project' },
+      ],
+      { ignoreAccents: true }
+    );
+    expect(prepared.patterns).toHaveLength(1);
+    expect(prepared.patterns[0]?.title).toBe('Project');
+    expect(prepared.ambiguousTerms).toEqual(['Project']);
+  });
+
+  it('does not flag same-title duplicate terms as ambiguous', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'Café', title: 'Café' },
+        { term: 'cafe', title: 'Café' },
+      ],
+      { ignoreAccents: true }
+    );
+    expect(prepared.patterns).toHaveLength(1);
+    expect(prepared.ambiguousTerms).toEqual([]);
+  });
+
+  it('produces identical matches when reused as a prepared index', () => {
+    const terms = [
+      { term: 'Machine Learning', title: 'Machine Learning' },
+      { term: 'Learning', title: 'Learning' },
+    ];
+    const body = 'Learning beats machine learning';
+    const raw = findTitleMatches(body, terms, SETTINGS_BASE);
+    const prepared = prepareTitleIndex(terms, { ignoreAccents: true });
+    const viaPrepared = findTitleMatches(body, prepared, SETTINGS_BASE);
+    expect(viaPrepared).toEqual(raw);
   });
 });

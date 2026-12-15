@@ -1,15 +1,16 @@
 {
   "name": "obsidian-better-auto-linker-plugin",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Automatically turn note titles mentioned in your notes into links",
   "main": "main.js",
   "scripts": {
     "dev": "bun esbuild.config.mjs",
     "build": "tsc --noEmit --skipLibCheck && bun esbuild.config.mjs production",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
-    "lint": "eslint src/**/*.ts",
-    "lint:fix": "eslint src/**/*.ts --fix",
+    "lint": "oxlint . --type-aware",
+    "lint:fix": "oxlint . --type-aware --fix",
     "format": "prettier --write \"src/**/*.{ts,mts}\" \"*.mjs\"",
     "format:check": "prettier --check \"src/**/*.{ts,mts}\" \"*.mjs\"",
     "fix": "bun run lint:fix && bun run format",
@@ -25,17 +26,17 @@
   "author": "mathe00",
   "license": "MIT",
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "@types/node": "^26.2.0",
-    "builtin-modules": "^5.3.0",
+    "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "^5.1.2",
+    "builtin-modules": "^5.5.0",
     "esbuild": "^0.28.2",
-    "eslint": "^10.9.0",
-    "globals": "^17.11.0",
-    "obsidian": "^1.13.1",
-    "prettier": "^3.9.6",
-    "tslib": "^2.8.1",
-    "typescript": "^5.9.3",
-    "typescript-eslint": "^8.67.0",
-    "vitest": "^4.1.11"
+    "obsidian": "^1.16.0",
+    "oxlint": "^1.97.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "prettier": "^3.10.2",
+    "tslib": "^2.9.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
   }
 }

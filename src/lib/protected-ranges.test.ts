@@ -71,6 +71,84 @@ describe('computeProtectedRanges', () => {
     const text = 'Plain prose mentioning Project X freely.';
     expect(computeProtectedRanges(text)).toEqual([]);
   });
+
+  it('protects bare URLs and www links', () => {
+    const url = 'see https://example.com/Café-notes today';
+    expect(isProtected(url, url.indexOf('Café'))).toBe(true);
+    const www = 'go to www.example.com/Café now';
+    expect(isProtected(www, www.indexOf('Café'))).toBe(true);
+  });
+
+  it('protects bare file paths but not prose slashes', () => {
+    const path = 'open linker/liveLinker.ts please';
+    expect(isProtected(path, path.indexOf('liveLinker'))).toBe(true);
+    const home = 'edit ~/src/github.com/x now';
+    expect(isProtected(home, home.indexOf('github'))).toBe(true);
+    const prose = 'a yes/no question about Café';
+    expect(isProtected(prose, prose.indexOf('Café'))).toBe(false);
+  });
+
+  it('protects HTML tag attributes but not prose comparisons', () => {
+    const tagged = '<span title="Café">visible Café</span>';
+    expect(isProtected(tagged, tagged.indexOf('Café'))).toBe(true);
+    expect(isProtected(tagged, tagged.lastIndexOf('Café'))).toBe(false);
+    const prose = 'if a < b then Café wins';
+    expect(isProtected(prose, prose.indexOf('Café'))).toBe(false);
+  });
+
+  it('protects Obsidian %% comments%%, closed or running to EOF', () => {
+    const closed = 'before %% Café hidden %% after Café';
+    expect(isProtected(closed, closed.indexOf('Café'))).toBe(true);
+    expect(isProtected(closed, closed.lastIndexOf('Café'))).toBe(false);
+    const open = 'before %% never closed Café';
+    expect(isProtected(open, open.indexOf('Café'))).toBe(true);
+  });
+
+  it('protects an unterminated HTML comment to EOF', () => {
+    const text = 'ok <!-- Café rest';
+    expect(isProtected(text, text.indexOf('Café'))).toBe(true);
+  });
+
+  it('protects hashtags but not heading markers', () => {
+    const tagged = 'discuss #café today';
+    expect(isProtected(tagged, tagged.indexOf('café'))).toBe(true);
+    const heading = '# Café heading';
+    expect(isProtected(heading, heading.indexOf('Café'))).toBe(false);
+  });
+
+  it('protects reference links, footnote refs and link definitions', () => {
+    const ref = 'see [Café][note] now';
+    expect(isProtected(ref, ref.indexOf('Café'))).toBe(true);
+    const collapsed = 'see [Café][] now';
+    expect(isProtected(collapsed, collapsed.indexOf('Café'))).toBe(true);
+    const footnote = 'claim[^Café] done';
+    expect(isProtected(footnote, footnote.indexOf('Café'))).toBe(true);
+    const definition = '[note]: https://example.com/Café';
+    expect(isProtected(definition, definition.indexOf('Café'))).toBe(true);
+  });
+
+  it('protects inline math but not currency pairs', () => {
+    const math = 'energy $E = mc^2$ and Café';
+    expect(isProtected(math, math.indexOf('mc^2'))).toBe(true);
+    const currency = 'costs $5 and $10 at the Café';
+    expect(isProtected(currency, currency.indexOf('Café'))).toBe(false);
+  });
+
+  it('protects heading lines only when skipHeadings is set', () => {
+    const text = '# Café title\nbody Café';
+    const headingPos = text.indexOf('Café');
+    expect(isProtected(text, headingPos)).toBe(false);
+    const ranges = computeProtectedRanges(text, { skipHeadings: true });
+    expect(
+      ranges.some(
+        (range) => headingPos >= range.start && headingPos < range.end
+      )
+    ).toBe(true);
+    const bodyPos = text.lastIndexOf('Café');
+    expect(
+      ranges.some((range) => bodyPos >= range.start && bodyPos < range.end)
+    ).toBe(false);
+  });
 });
 
 describe('rangesIntersect', () => {

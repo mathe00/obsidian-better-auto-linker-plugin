@@ -37,7 +37,39 @@ export interface AutoLinkerSettings {
   skipSelfReferences: boolean;
   /** Notes under these vault-relative folder prefixes are never touched. */
   excludedFolders: string[];
+  /**
+   * Also match frontmatter aliases (and the `title` property) of each note,
+   * not only its file name. A matched alias links to the canonical note
+   * title, keeping the typed alias as display text.
+   */
+  includeAliases: boolean;
+  /**
+   * Shortest normalized term (title or alias) that may be linked, in
+   * characters. Guards against one-letter titles linking every "a" in the
+   * vault. Range 1–10, default 2.
+   */
+  minimumTitleLength: number;
+  /**
+   * Terms (compared case- and, when enabled, accent-insensitively) that are
+   * never turned into links, even when a note carries the same title.
+   */
+  ignoredTitles: string[];
+  /** Never create links inside ATX heading lines (`# …`). */
+  skipHeadings: boolean;
+  /** Link only the first occurrence of each title within a note. */
+  firstOccurrenceOnly: boolean;
+  /**
+   * Show a preview (reviewable selections) before applying changes. When
+   * off, commands apply immediately (the vault still gets its confirmation
+   * dialog).
+   */
+  previewBeforeApply: boolean;
 }
+
+/** Smallest accepted {@link AutoLinkerSettings.minimumTitleLength}. */
+export const MINIMUM_TITLE_LENGTH_MIN = 1;
+/** Largest accepted {@link AutoLinkerSettings.minimumTitleLength}. */
+export const MINIMUM_TITLE_LENGTH_MAX = 10;
 
 /**
  * Normalizes one user-typed folder path segment-wise: split on `/`, trim
@@ -90,6 +122,42 @@ export function parseExcludedFoldersText(text: string): string[] {
 }
 
 /**
+ * Normalizes an arbitrary ignored-titles value into a clean list: strings
+ * only, trimmed, empties dropped, duplicates removed case-insensitively
+ * (first occurrence wins, original spelling kept). Unlike folder paths,
+ * inner spaces are significant and preserved ("Machine Learning" stays
+ * one term). Non-array input yields an empty list.
+ */
+export function normalizeIgnoredTitles(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const titles: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      continue;
+    }
+    const trimmed = item.trim();
+    const key = trimmed.toLowerCase();
+    if (trimmed === '' || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    titles.push(trimmed);
+  }
+  return titles;
+}
+
+/**
+ * Parses the Ignored Titles textarea content (one term per line) into the
+ * normalized list that gets persisted.
+ */
+export function parseIgnoredTitlesText(text: string): string[] {
+  return normalizeIgnoredTitles(text.split('\n'));
+}
+
+/**
  * Whether a vault-relative path lives under one of the excluded folders.
  * Matching is on a path-segment boundary: excluding `Archive` covers
  * `Archive/Note.md` but NOT `Archive2/Note.md` or `Archive-old/Note.md`.
@@ -116,6 +184,12 @@ export function createDefaultSettings(): AutoLinkerSettings {
     ignoreAccents: true,
     skipSelfReferences: true,
     excludedFolders: [],
+    includeAliases: true,
+    minimumTitleLength: 2,
+    ignoredTitles: [],
+    skipHeadings: false,
+    firstOccurrenceOnly: false,
+    previewBeforeApply: true,
   };
 }
 
@@ -144,6 +218,15 @@ export function normalizePluginSettings(saved: unknown): AutoLinkerSettings {
 
   const linkTypeCandidate = fields.get('linkType');
   const foldersCandidate = fields.get('excludedFolders');
+  const ignoredCandidate = fields.get('ignoredTitles');
+  const minLengthCandidate = fields.get('minimumTitleLength');
+  const minimumTitleLength =
+    typeof minLengthCandidate === 'number' &&
+    Number.isInteger(minLengthCandidate) &&
+    minLengthCandidate >= MINIMUM_TITLE_LENGTH_MIN &&
+    minLengthCandidate <= MINIMUM_TITLE_LENGTH_MAX
+      ? minLengthCandidate
+      : defaults.minimumTitleLength;
 
   return {
     linkType:
@@ -159,5 +242,19 @@ export function normalizePluginSettings(saved: unknown): AutoLinkerSettings {
     excludedFolders: Array.isArray(foldersCandidate)
       ? normalizeExcludedFolders(foldersCandidate)
       : defaults.excludedFolders,
+    includeAliases: booleanOr('includeAliases', defaults.includeAliases),
+    minimumTitleLength,
+    ignoredTitles: Array.isArray(ignoredCandidate)
+      ? normalizeIgnoredTitles(ignoredCandidate)
+      : defaults.ignoredTitles,
+    skipHeadings: booleanOr('skipHeadings', defaults.skipHeadings),
+    firstOccurrenceOnly: booleanOr(
+      'firstOccurrenceOnly',
+      defaults.firstOccurrenceOnly
+    ),
+    previewBeforeApply: booleanOr(
+      'previewBeforeApply',
+      defaults.previewBeforeApply
+    ),
   };
 }

@@ -23,6 +23,18 @@ export interface TitleMatch {
   readonly matchedText: string;
 }
 
+/**
+ * One matchable term: a spelling found in note text (`term` — a file name,
+ * a frontmatter alias, or a frontmatter `title`) mapping to the canonical
+ * note title to link to (`title`).
+ */
+export interface TitleTerm {
+  /** Spelling searched for in the body (basename, alias, …). */
+  readonly term: string;
+  /** Canonical note title (correct name) the link must point to. */
+  readonly title: string;
+}
+
 /** Options controlling {@link findTitleMatches}. */
 export interface MatchOptions {
   /** Compare against accent-stripped titles/text. */
@@ -34,15 +46,69 @@ export interface MatchOptions {
   readonly selfTitle?: string | undefined;
   /** Never link a note's own title inside itself. */
   readonly skipSelfReferences: boolean;
+  /**
+   * Minimum normalized term length (characters) for unprepared term
+   * lists. Prepared indexes already applied their own filter.
+   */
+  readonly minimumTitleLength?: number | undefined;
+  /** Raw terms that must never be linked (normalized internally). */
+  readonly ignoredTitles?: readonly string[] | undefined;
+  /** Also protect ATX heading lines from being linked inside. */
+  readonly skipHeadings?: boolean | undefined;
 }
 
 /**
- * Lowercase key used for self-reference comparison, accent-insensitive so a
- * note named "Café" does not link itself through a "cafe" mention either.
+ * Normalized comparison key for a term, accent-insensitive when requested
+ * so a note named "Café" does not link itself through a "cafe" mention
+ * either, and an ignored "cafe" also covers the note titled "Café".
  */
-function titleKey(title: string, ignoreAccents: boolean): string {
-  const stripped = ignoreAccents ? stripAccentsWithMap(title).text : title;
+export function termKey(term: string, ignoreAccents: boolean): string {
+  const stripped = ignoreAccents ? stripAccentsWithMap(term).text : term;
   return stripped.toLowerCase();
+}
+
+/** Lowercase key alias kept for readability at self-reference call sites. */
+function titleKey(title: string, ignoreAccents: boolean): string {
+  return termKey(title, ignoreAccents);
+}
+
+/** One prepared term: compiled pattern plus its resolution keys. */
+export interface PreparedTermPattern {
+  /** Original term spelling (basename or alias as stored). */
+  readonly term: string;
+  /** Canonical note title to link to. */
+  readonly title: string;
+  /** Normalized comparison key of the term (see {@link termKey}). */
+  readonly key: string;
+  /** Normalized comparison key of the canonical title. */
+  readonly titleKey: string;
+  /** Length of the normalized term (longest-first ordering). */
+  readonly normalizedLength: number;
+  /** Global, case-insensitive pattern with Unicode boundaries. */
+  readonly pattern: RegExp;
+}
+
+/** Precompiled title index, built once and reused for every note of a run. */
+export interface PreparedTitleIndex {
+  /** Patterns sorted longest-term first (deterministic tie-break by key). */
+  readonly patterns: readonly PreparedTermPattern[];
+  /**
+   * Spellings claimed by more than one distinct canonical title. The
+   * first claimant (titles before aliases, then path order) wins the
+   * link; this list exists so previews can report the ambiguity instead
+   * of resolving it silently.
+   */
+  readonly ambiguousTerms: readonly string[];
+}
+
+/** Options for {@link prepareTitleIndex}. */
+export interface PrepareIndexOptions {
+  /** Compare against accent-stripped terms/text. */
+  readonly ignoreAccents: boolean;
+  /** Drop terms whose normalized length is below this (default 1). */
+  readonly minimumTitleLength?: number | undefined;
+  /** Raw terms that must never be linked. */
+  readonly ignoredTitles?: readonly string[] | undefined;
 }
 
 /**
@@ -74,20 +140,102 @@ function buildSearchLayer(
 const WORD_CHARS_ONLY = '[\\p{L}\\p{N}_]';
 
 /**
+ * Compiles a term list into a reusable index: normalizes every term,
+ * drops empties, sub-minimum-length terms and ignored terms, resolves
+ * key collisions first-claimant-wins (callers order terms titles-first,
+ * then by path), records genuinely ambiguous spellings, and precompiles
+ * one global pattern per surviving term. Building this once per command
+ * run - instead of recompiling every regex for every note - is what
+ * keeps vault-wide runs linear in notes instead of quadratic.
+ */
+export function prepareTitleIndex(
+  terms: readonly TitleTerm[],
+  options: PrepareIndexOptions
+): PreparedTitleIndex {
+  const minimum = options.minimumTitleLength ?? 1;
+  const ignoredKeys = new Set(
+    (options.ignoredTitles ?? []).map((title) =>
+      termKey(title, options.ignoreAccents)
+    )
+  );
+  const claimedTitleByKey = new Map<string, string>();
+  const ambiguous: string[] = [];
+  const ambiguousKeys = new Set<string>();
+  const patterns: PreparedTermPattern[] = [];
+
+  for (const { term, title } of terms) {
+    const normalized = options.ignoreAccents
+      ? stripAccentsWithMap(term).text
+      : term;
+    // A term that normalizes to nothing cannot be matched safely.
+    if (normalized.trim() === '') {
+      continue;
+    }
+    const key = normalized.toLowerCase();
+    if (normalized.length < minimum || ignoredKeys.has(key)) {
+      continue;
+    }
+    const claimedTitle = claimedTitleByKey.get(key);
+    if (claimedTitle !== undefined) {
+      if (claimedTitle !== title && !ambiguousKeys.has(key)) {
+        ambiguousKeys.add(key);
+        ambiguous.push(term);
+      }
+      continue;
+    }
+    claimedTitleByKey.set(key, title);
+    patterns.push({
+      term,
+      title,
+      key,
+      titleKey: titleKey(title, options.ignoreAccents),
+      normalizedLength: normalized.length,
+      pattern: new RegExp(
+        `(?<!${WORD_CHARS_ONLY})${escapeRegExp(normalized)}(?!${WORD_CHARS_ONLY})`,
+        'gui'
+      ),
+    });
+  }
+
+  // Longest terms first so "Machine Learning" beats "Learning" during
+  // candidate generation (the overlap pass re-sorts by position anyway).
+  patterns.sort((a, b) => {
+    const byLength = b.normalizedLength - a.normalizedLength;
+    return byLength !== 0 ? byLength : a.key.localeCompare(b.key);
+  });
+
+  return { patterns, ambiguousTerms: ambiguous };
+}
+
+/**
  * Finds all valid, non-overlapping title occurrences in `body`.
  *
  * Pipeline:
  * 1. normalize (optional accent stripping, keeping the index map),
- * 2. match every title longest-first with Unicode boundaries,
+ * 2. match every prepared term longest-first with Unicode boundaries,
  * 3. drop matches touching protected regions (code, links, math, comments),
  * 4. greedily keep non-overlapping matches (longest wins on ties).
+ *
+ * `terms` may be a raw term list (prepared on the spot, convenient for
+ * single notes and tests) or a {@link PreparedTitleIndex} compiled once
+ * for a whole vault run.
  */
 export function findTitleMatches(
   body: string,
-  titles: ReadonlySet<string>,
+  terms: PreparedTitleIndex | readonly TitleTerm[],
   options: MatchOptions
 ): TitleMatch[] {
-  if (titles.size === 0 || body === '') {
+  const isTermList = (
+    value: PreparedTitleIndex | readonly TitleTerm[]
+  ): value is readonly TitleTerm[] => Array.isArray(value);
+  const prepared: PreparedTitleIndex = isTermList(terms)
+    ? prepareTitleIndex(terms, {
+        ignoreAccents: options.ignoreAccents,
+        minimumTitleLength: options.minimumTitleLength,
+        ignoredTitles: options.ignoredTitles,
+      })
+    : terms;
+  if (prepared.patterns.length === 0 || body === '') {
     return [];
   }
 
@@ -98,32 +246,18 @@ export function findTitleMatches(
       ? titleKey(options.selfTitle, options.ignoreAccents)
       : undefined;
 
-  // Longest titles first so "Machine Learning" beats "Learning".
-  const sortedTitles = [...titles].sort((a, b) => b.length - a.length);
-
   const candidates: TitleMatch[] = [];
 
-  for (const title of sortedTitles) {
-    const normalizedTitle = options.ignoreAccents
-      ? stripAccentsWithMap(title).text
-      : title;
-    // A title that normalizes to nothing cannot be matched safely.
-    if (normalizedTitle.trim() === '') {
-      continue;
-    }
+  for (const preparedPattern of prepared.patterns) {
+    // Skip the note's own title AND its aliases: both keys are its terms.
     if (
       selfKey !== undefined &&
-      titleKey(title, options.ignoreAccents) === selfKey
+      (preparedPattern.titleKey === selfKey || preparedPattern.key === selfKey)
     ) {
       continue;
     }
 
-    const pattern = new RegExp(
-      `(?<!${WORD_CHARS_ONLY})${escapeRegExp(normalizedTitle)}(?!${WORD_CHARS_ONLY})`,
-      'gui'
-    );
-
-    for (const match of layer.text.matchAll(pattern)) {
+    for (const match of layer.text.matchAll(preparedPattern.pattern)) {
       const normStart = match.index;
       const normEnd = normStart + match[0].length;
 
@@ -136,7 +270,7 @@ export function findTitleMatches(
       candidates.push({
         start,
         end,
-        title,
+        title: preparedPattern.title,
         matchedText: body.slice(start, end),
       });
     }
@@ -147,7 +281,9 @@ export function findTitleMatches(
   }
 
   // Structural protection: compute once over the original body.
-  const protectedRanges = computeProtectedRanges(body);
+  const protectedRanges = computeProtectedRanges(body, {
+    skipHeadings: options.skipHeadings,
+  });
   const usable = candidates.filter(
     (candidate) =>
       !protectedRanges.some((range) => rangesIntersect(candidate, range))

@@ -17,7 +17,7 @@ of both the legacy single-file JS plugin and its intermediate Python script
 | `bun run dev`     | Watch mode: rebuilds `main.js` on change                  |
 | `bun run build`   | Typecheck (`tsc --noEmit`) + production esbuild bundle    |
 | `bun run test`    | Vitest run (node environment, pure string logic)          |
-| `bun run lint`    | ESLint (strict type-checked config)                       |
+| `bun run lint`    | oxlint `--type-aware` (tsgolint backend)                  |
 | `bun run format`  | Prettier write                                            |
 | `bun run check`   | Full pipeline: typecheck + lint + format + tests + build  |
 
@@ -68,17 +68,21 @@ Design rules:
 - TypeScript strictest tsconfig (all strict flags, `exactOptionalPropertyTypes`,
   `noUncheckedIndexedAccess`, …). Do not weaken flags to make errors disappear;
   fix the code.
-- ESLint `strictTypeChecked` + `stylisticTypeChecked`: no `any`, no non-null
+- oxlint `--type-aware` (`.oxlintrc.json`, tsgolint typed rules ported from
+  the former ESLint strictTypeChecked config): no `any`, no non-null
   assertions, explicit `override`, parameter properties preferred, `eqeqeq`.
+  Keep typed-rule parity when adding rules; do not reintroduce ESLint.
 - Prettier: single quotes, 2 spaces, 80 cols, ES5 trailing commas.
 - English everywhere (code, comments, docs, commit messages).
 
 ## Known constraints / gotchas
 
-- **TypeScript version**: pinned to latest 5.x. TS 7 (native Go compiler) is
-  GA but ships no programmatic API until 7.1, so `typescript-eslint` cannot
-  run on it yet; bump when 7.1 lands its stable API and re-verify
-  `bun run check`.
+- **TypeScript version**: pinned to the 7.x native compiler (`^7.0.2`).
+  Linting runs through oxlint's type-aware mode (tsgolint), which consumes
+  TS 7 natively — the old `typescript-eslint` peer cap (`<6.1.0`) no longer
+  applies since ESLint was replaced by oxlint. TS 7 hard-errors on
+  deprecated options: `baseUrl` was removed from `tsconfig.json` (`paths`
+  are tsconfig-relative, `./src/*`).
 - Bun's global supply-chain config (~/.bunfig.toml) enforces a 3-day release
   cooldown. If a brand-new dependency version fails to resolve, pin the
   latest *mature* release instead of bypassing the cooldown.

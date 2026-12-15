@@ -75,6 +75,8 @@ describe('processNoteContent', () => {
       content: 'nothing relevant in here',
       changed: false,
       linksCreated: 0,
+      details: [],
+      optedOut: false,
     });
   });
 
@@ -99,5 +101,149 @@ describe('processNoteContent', () => {
   it('does not link partial words', () => {
     const result = run('the cafetieria is closed');
     expect(result.changed).toBe(false);
+  });
+
+  it('links frontmatter aliases to the canonical title', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'Places/Café.md', aliases: ['Coffeehouse'] },
+    ];
+    const result = processNoteContent({
+      content: 'the coffeehouse is quiet',
+      entries,
+      settings: createDefaultSettings(),
+    });
+    expect(result.content).toBe('the [[Café|coffeehouse]] is quiet');
+  });
+
+  it('ignores aliases when includeAliases is off', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'Places/Café.md', aliases: ['Coffeehouse'] },
+    ];
+    const result = processNoteContent({
+      content: 'the coffeehouse is quiet',
+      entries,
+      settings: { ...createDefaultSettings(), includeAliases: false },
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('links the frontmatter title property as a term', () => {
+    const entries: NoteIndexEntry[] = [
+      {
+        title: 'Note 12',
+        path: 'Note 12.md',
+        frontmatterTitle: 'Onboarding Guide',
+      },
+    ];
+    const result = processNoteContent({
+      content: 'read the onboarding guide first',
+      entries,
+      settings: createDefaultSettings(),
+    });
+    expect(result.content).toBe('read the [[Note 12|onboarding guide]] first');
+  });
+
+  it('prefers an exact title over another note alias claiming it', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Project', path: 'A/Project.md' },
+      { title: 'Other', path: 'B/Other.md', aliases: ['Project'] },
+    ];
+    const result = processNoteContent({
+      content: 'the Project plan',
+      entries,
+      settings: createDefaultSettings(),
+    });
+    expect(result.content).toBe('the [[Project]] plan');
+  });
+
+  it('honors the per-note better-auto-linker: off opt-out', () => {
+    const content = '---\nbetter-auto-linker: off\n---\nTalk about Project X.';
+    const result = run(content);
+    expect(result.changed).toBe(false);
+    expect(result.optedOut).toBe(true);
+    expect(result.content).toBe(content);
+  });
+
+  it('never links ignored titles', () => {
+    const result = processNoteContent({
+      content: 'Talk about Project X today.',
+      entries: INDEX,
+      settings: {
+        ...createDefaultSettings(),
+        ignoredTitles: ['project x'],
+      },
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('applies minimumTitleLength to short titles', () => {
+    const entries: NoteIndexEntry[] = [{ title: 'AI', path: 'AI.md' }];
+    const tooShort = processNoteContent({
+      content: 'the AI topic',
+      entries,
+      settings: { ...createDefaultSettings(), minimumTitleLength: 3 },
+    });
+    expect(tooShort.changed).toBe(false);
+    const longEnough = processNoteContent({
+      content: 'the AI topic',
+      entries,
+      settings: createDefaultSettings(),
+    });
+    expect(longEnough.content).toBe('the [[AI]] topic');
+  });
+
+  it('links only the first occurrence when firstOccurrenceOnly is on', () => {
+    const result = processNoteContent({
+      content: 'Café here and Café there',
+      entries: INDEX,
+      settings: { ...createDefaultSettings(), firstOccurrenceOnly: true },
+    });
+    expect(result.linksCreated).toBe(1);
+    expect(result.content).toBe('[[Café]] here and Café there');
+  });
+
+  it('restricts created links to onlyTitles (preview selections)', () => {
+    const result = processNoteContent({
+      content: 'Talk about Project X and Café things.',
+      entries: INDEX,
+      settings: createDefaultSettings(),
+      onlyTitles: new Set(['Café']),
+    });
+    expect(result.content).toBe('Talk about Project X and [[Café]] things.');
+    expect(result.details.map((d) => d.title)).toEqual(['Café']);
+  });
+
+  it('reports match details at absolute offsets including frontmatter', () => {
+    const content = '---\ntags: [x]\n---\nTalk about Project X today.';
+    const result = run(content);
+    expect(result.details).toHaveLength(1);
+    const detail = result.details[0];
+    expect(detail?.title).toBe('Project X');
+    expect(
+      detail === undefined ? '' : content.slice(detail.start, detail.end)
+    ).toBe('Project X');
+  });
+
+  it('resolves duplicate basenames to the source note folder', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Index', path: 'A/Index.md' },
+      { title: 'Index', path: 'B/Index.md' },
+    ];
+    const result = processNoteContent({
+      content: 'see the Index page',
+      entries,
+      settings: { ...createDefaultSettings(), linkType: 'markdown' },
+      sourcePath: 'B/Note.md',
+    });
+    expect(result.content).toBe('see the [Index](B/Index.md) page');
+  });
+
+  it('skips heading lines when skipHeadings is on', () => {
+    const result = processNoteContent({
+      content: '# Café overview\nbody Café text',
+      entries: INDEX,
+      settings: { ...createDefaultSettings(), skipHeadings: true },
+    });
+    expect(result.content).toBe('# Café overview\nbody [[Café]] text');
   });
 });

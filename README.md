@@ -1,8 +1,60 @@
+<!-- README.md -->
+
 # 📄 Obsidian Better Auto Linker Plugin
 
-👋 **Welcome to the Obsidian Better Auto Linker repository!**
+**Automatically turn plain-text note-title mentions into Obsidian links — alias-aware, accent-insensitive, preview-first and undoable.**
 
-This plugin **automatically creates links between your notes**: it scans your notes for mentions of other note titles and converts them into links — respecting your existing formatting.
+[![Latest release](https://img.shields.io/github/v/release/mathe00/obsidian-better-auto-linker-plugin?style=flat-square)](https://github.com/mathe00/obsidian-better-auto-linker-plugin/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![Obsidian ≥ 1.4.0](https://img.shields.io/badge/Obsidian-%E2%89%A5%201.4.0-7c3aed?style=flat-square)](https://obsidian.md)
+
+> Better Auto Linker is a wikilink auto-linker for Obsidian: it scans a note (or the whole vault) for plain-text mentions of other notes' titles — and their frontmatter aliases — and converts each mention into a link, without ever touching code, existing links, math or comments.
+
+[![Vault preview](docs/screenshots/vault-preview.png)](docs/screenshots/vault-preview.png)
+
+---
+
+<a id="tldr"></a>
+
+## TL;DR
+
+- Add the plugin to your vault, open the command palette, run **Auto-link active note** or **Auto-link entire vault…**, review the preview, apply — done.
+- Alias-aware (`coffeehouse` → `[[Café|coffeehouse]]`), accent- and case-insensitive, with an **Undo last auto-link run** command to roll any run back.
+- Desktop and mobile, single folder install, no Python, no bridge plugin.
+
+## Table of Contents
+
+- [What is Better Auto Linker?](#what-is-better-auto-linker)
+- [Features](#features)
+- [Timeline of this project](#timeline-of-this-project)
+- [Compared to previous versions](#compared-to-previous-versions)
+- [Screenshots](#screenshots)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Development](#development)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [License](#license)
+
+---
+
+## What is Better Auto Linker?
+
+Better Auto Linker converts mentions you already typed into links you meant to create. Write `machine learning` in a note and it becomes `[[Machine Learning|machine learning]]`; write an alias such as `coffeehouse` and it becomes `[[Café|coffeehouse]]`. You stay in control: every run shows a preview you can trim before anything is written, and the last run can be undone in one command.
+
+## ✨ Features
+
+| Feature | What it does |
+| --- | --- |
+| 🔗 Three link styles | `[[Title\|matched text]]` (alias wikilink), `[[Title]]` (simple), or `[matched text](path.md)` (markdown) |
+| 🏷️ Aliases & frontmatter titles | Frontmatter `aliases:` and the `title` property match too; exact titles always beat another note's alias |
+| 🔡 Case & accent insensitive | `cafe` links to *Café*, `Strasse` to *Straße*, `l'amour` to *L'amour* — including curly apostrophes and non-breaking spaces from copy-pasted text |
+| 🛡️ Protected zones | YAML frontmatter, fenced & inline code, existing links/embeds, `$$math$$`/`$math$`, HTML tags and comments, `%%comments%%`, hashtags, bare URLs and file paths are never touched |
+| 👀 Preview before applying | Per-title checkboxes for one note, per-note checkboxes for the vault — untick anything, then apply |
+| ↩️ Undo last run | Restores every changed note to its exact pre-run content (this session) |
+| 📏 Longest titles win | *Machine Learning* beats *Learning*; duplicate basenames resolve to the copy in the source note's folder |
+| 🎛️ Fine-grained control | Excluded folders, ignored titles, minimum title length, skip headings, first-occurrence-only, self-reference skipping, and a per-note `better-auto-linker: off` frontmatter opt-out |
+| 📱 Desktop AND mobile | Pure vault API (`Vault.process()` atomic writes), no Node-only dependencies |
 
 ## 🕰️ Timeline of this project
 
@@ -10,41 +62,47 @@ This plugin **automatically creates links between your notes**: it scans your no
 | --- | --- |
 | **Sept 2024** | 🐣 v1.0 born — a single-file JavaScript plugin (written with AI help, as I'm primarily a Python developer). It worked, but the codebase was hard to maintain and extend. |
 | **2025** | 😴 Development stopped and the repository was archived. My auto-linking work moved to my [Obsidian Python Bridge](https://github.com/mathe00/obsidian-plugin-python-bridge) ecosystem, as [`script-auto-linker.py`](https://github.com/mathe00/my-obsidian-python-scripts/blob/main/script-auto-linker.py) (V2.3) — far more robust matching logic, but requiring Python + the Bridge plugin + a separate script folder. |
-| **Aug 2026** | 🚀 **Un-archived and fully rewritten in TypeScript (v2.0.0)!** Two reasons: (1) for such a keep-it-simple feature, asking users to install Python + a bridge plugin + a script folder is too much friction compared to dropping one folder in `.obsidian/plugins`; (2) modern AI coding assistants have made TypeScript perfectly manageable for me now. Best of both worlds: the Python V2 matching engine, native plugin ergonomics. |
+| **Aug 2026** | 🚀 **Un-archived and fully rewritten in TypeScript (v2.0.0)!** For such a keep-it-simple feature, asking users to install Python + a bridge plugin + a script folder is too much friction compared to dropping one folder in `.obsidian/plugins`. Best of both worlds: the Python V2 matching engine, native plugin ergonomics. |
+| **Dec 2026** | ✨ **v2.1.0**: frontmatter aliases & titles, preview-before-apply with per-title/per-note selection, undo-last-run, ignored titles, minimum title length, heading skipping, per-note frontmatter opt-out, wider protected zones (URLs, paths, `%%comments%%`, hashtags) — plus a full toolchain modernization (TypeScript 7, oxlint type-aware, Vitest 5). |
 
 The Python Bridge remains fantastic for heavy automation — check it out! But for auto-linking specifically, this plugin is now the recommended way.
 
-## ✨ Features
-
-- 🔗 **Three link styles**: `[[Title|matched text]]` (alias wikilink), `[[Title]]` (simple), or `[matched text](path.md)` (markdown).
-- 🔡 **Case & accent insensitive**: *"we discussed machine learning over café"* → links to *Machine Learning* and *Café*.
-- 🛡️ **Protected zones are never touched**: YAML frontmatter, fenced & inline code, existing wikilinks/embeds/markdown links/images, `$$math$$` blocks, HTML comments.
-- 📏 **Longest titles win**: *Machine Learning* is preferred over *Learning* when both match.
-- ✂️ **Whole-word matching with Unicode boundaries**: a title is never linked inside a longer word, even with accented first/last letters.
-- 🗂️ **Excluded folders**: notes under configured paths are never scanned nor modified (legacy v1 setting migrates automatically).
-- 🚫 **Self-reference skipping**: a note doesn't link its own title inside itself (toggleable).
-- ⚛️ **Vault-wide command** with confirmation dialog and progress notice, or per-note from the command palette.
-- 📱 **Desktop AND mobile** — pure vault API, no Node-only dependencies.
-
 ## 🆚 Compared to previous versions
 
-| | v1 (JS, 2024) | Python script (V2.3) | **v2 (TS, 2026)** |
+| | v1 (JS, 2024) | Python script (V2.3) | **v2.1 (TS, 2026)** |
 | --- | --- | --- | --- |
 | Install | ✅ one folder | ❌ Python + Bridge + script | ✅ one folder |
 | Accent-insensitive matching | ❌ | ✅ (index-shift bug on NFD text) | ✅ fixed via index map |
+| Typographic variants (ß→ss, œ→oe, curly ', NBSP) | ❌ | ❌ | ✅ search-layer folding |
 | Multi-word titles mid-sentence | ⚠️ partial | ✅ | ✅ |
-| Avoids code/existing links | ❌ (regex guess) | ⚠️ midpoint heuristic | ✅ structural ranges |
+| Avoids code/existing links | ❌ (regex guess) | ⚠️ midpoint heuristic | ✅ structural ranges (+ URLs, paths, tags, hashtags…) |
 | Longest-title-wins overlap handling | ❌ | ✅ | ✅ |
+| Frontmatter aliases & `title` as terms | ❌ | ❌ | ✅ |
+| Preview / dry-run before writing | ⚠️ (v1 selection modal) | ❌ | ✅ per-title & per-note |
+| Undo a vault run | ❌ | ❌ | ✅ `Undo last auto-link run` |
+| Ignored titles / minimum length / per-note opt-out | ❌ | ❌ | ✅ |
 | Redundant alias pipes (`[[X\|X]]`) | ❌ produced them | ❌ produced them | ✅ collapsed |
-| Vault-wide processing | ❌ | ❌ active note only | ✅ with confirmation |
+| Vault-wide processing | ❌ | ❌ active note only | ✅ with preview |
 | Mobile support | ⚠️ | ❌ desktop bridge | ✅ |
 
-## 🛠️ Installation
+## 🖼️ Screenshots
+
+| Settings | Active-note preview |
+| --- | --- |
+| [![Settings](docs/screenshots/settings.png)](docs/screenshots/settings.png) | [![Active-note preview](docs/screenshots/active-preview.png)](docs/screenshots/active-preview.png) |
+
+_Captured headlessly from a disposable test vault (English UI, Obsidian 1.15.1)._
+
+## 📥 Installation
+
+Requires **Obsidian ≥ 1.4.0** (desktop or mobile). Plugin ID: `obsidian-better-auto-linker-plugin`.
 
 1. Download `main.js` and `manifest.json` from this repository (or the [latest release](https://github.com/mathe00/obsidian-better-auto-linker-plugin/releases)).
-2. Create a folder in your vault: `<your-vault>/.obsidian/plugins/obsidian-better-auto-linker-plugin/`
-3. Place both files inside, then restart Obsidian.
-4. Enable **Better Auto Linker** under **Settings → Community plugins**.
+2. Create the plugin folder in your vault: `<your-vault>/.obsidian/plugins/obsidian-better-auto-linker-plugin/`
+3. Place both files inside:
+   - `<your-vault>/.obsidian/plugins/obsidian-better-auto-linker-plugin/main.js`
+   - `<your-vault>/.obsidian/plugins/obsidian-better-auto-linker-plugin/manifest.json`
+4. Restart Obsidian, then enable **Better Auto Linker** under **Settings → Community plugins**.
 
 Upgrading from v1? Your *Excluded Folders* setting carries over automatically.
 
@@ -52,36 +110,79 @@ Upgrading from v1? Your *Excluded Folders* setting carries over automatically.
 
 Open the command palette (`Ctrl/Cmd+P`):
 
-- **Auto-link active note** — converts titles found in the current note and shows how many links were created.
-- **Auto-link entire vault…** — asks for confirmation, then processes every eligible note with a progress notice and a summary.
+- **Auto-link active note** — previews the mentions found in the current note (one checkbox per target title), then links the selected ones and reports how many links were created.
+- **Auto-link entire vault…** — dry-scans every eligible note, previews the notes that would change (one checkbox per note), then rewrites the selected ones with a cancellable progress notice.
+- **Undo last auto-link run** — restores every note changed by the last applying run to its exact pre-run content (session-scoped; the vault preview tells you the run is undoable before you apply).
+
+A single note can opt out entirely by carrying this frontmatter:
+
+```yaml
+---
+better-auto-linker: off
+---
+```
 
 ### Settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | Link Type | Wikilink (with alias) | Output syntax: alias wikilink / simple wikilink / markdown link |
-| Preserve Original Case | On | Keeps casing as typed ([[Title\|oRiginal]]); ignored by simple wikilinks |
+| Preserve Original Case | On | Keeps casing as typed (`[[Title\|oRiginal]]`); ignored by simple wikilinks |
+| Include Aliases and Frontmatter Titles | On | Frontmatter `aliases:` and `title` property also match, linking to the canonical note |
+| Minimum Title Length | 2 | Shortest title/alias (characters) that may be linked — stops one-letter titles from linking everywhere |
 | Ignore Accents When Matching | On | `cafe` can link to a note titled *Café* |
-| Skip Self-references | On | Never link a title inside its own note |
-| Excluded Folders | *(empty)* | One folder path per line; matching notes are untouched |
+| Skip Self-references | On | Never link a note's title (or aliases) inside itself |
+| Skip Heading Lines | Off | Never create links inside `# heading` lines |
+| Link First Occurrence Only | Off | Only the first mention of each title per note becomes a link |
+| Preview Before Applying | On | Reviewable preview before any rewrite; off = apply immediately (vault keeps its confirmation dialog) |
+| Excluded Folders | *(empty)* | One folder path per line; matching notes are never scanned nor targeted |
+| Ignored Titles | *(empty)* | One term per line; never turned into links even when a note has that title |
 
 ## 🧑‍💻 Development
 
-TypeScript strict toolchain (ESLint strict-type-checked + Prettier + Vitest) bundled with esbuild. Prerequisites: [Bun](https://bun.sh).
+TypeScript 7 (native compiler) with oxlint in type-aware mode (tsgolint), Prettier and Vitest, bundled with esbuild. Prerequisites: [Bun](https://bun.sh).
 
 ```bash
 bun install        # install dependencies
 bun run dev        # watch mode (rebuilds main.js)
-bun run test       # unit tests
+bun run test       # unit tests (105 tests, pure string logic)
 bun run check      # typecheck + lint + format + tests + production build
 ```
 
 > The compiled `main.js` **is committed** on purpose: installing by downloading files straight from the repository stays possible without a release pipeline.
 
-## 🛠️ Contributing
+```text
+src/
+├── main.ts            # commands, preview/undo flows, metadata-cache index
+├── settings.ts        # settings tab (validated inputs, serialized saves)
+├── types.ts           # pure settings domain + normalization/migration
+└── lib/               # pure matching engine (unit-tested, no Obsidian imports)
+    ├── text.ts            # accent/typographic folding with index map
+    ├── protected-ranges.ts# structural scanner for no-touch zones
+    ├── matcher.ts         # prepared term index + longest-first matching
+    ├── link-builder.ts    # the three link syntaxes
+    └── auto-linker.ts     # per-note pipeline (aliases, opt-out, preview details)
+```
 
-I'm a **Python developer** originally — this rewrite exists precisely because AI assistants made clean TypeScript realistic for me. Issues and PRs are welcome! English isn't my first language, so thanks for your patience with my replies 😅.
+## 🗺️ Roadmap
 
-## ⭐ Show Your Support
+- [x] Alias & frontmatter-title matching
+- [x] Preview before applying (note + vault)
+- [x] Undo last run
+- [x] Ignored titles, minimum length, heading skipping, per-note opt-out
+- [ ] Learned aliases from existing `[[Title|alias]]` links
+- [ ] Section-target links (`[[Note#Heading]]` from plain section names)
+- [ ] Optional live linking while typing (pause-to-link)
+- [ ] Semantic (meaning-based) suggestions
 
-If this plugin saves you time, a star helps gauge interest — and feedback/issues are always welcome. Happy linking! 🔗✨
+## 🤝 Contributing
+
+I'm a **Python developer** originally — this rewrite exists precisely because AI assistants made clean TypeScript realistic for me. Issues and PRs are welcome! English isn't my first language, so thanks for your patience with my replies 😅. If this plugin saves you time, a star helps gauge interest — feedback is always welcome. Happy linking! 🔗
+
+## 📄 License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
+❤️ ☕ Happy linking!
