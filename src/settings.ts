@@ -44,6 +44,7 @@ type BooleanSettingKey =
   | 'preserveCase'
   | 'includeAliases'
   | 'includeLearnedAliases'
+  | 'includeSectionLinks'
   | 'ignoreAccents'
   | 'skipSelfReferences'
   | 'skipHeadings'
@@ -85,6 +86,13 @@ const INCLUDE_LEARNED_ALIASES_DESCRIPTOR: ToggleDescriptor = {
   name: 'Learned Aliases from Existing Links',
   desc: 'Also link display texts already used in links elsewhere in your vault: where a note writes [[Café|coffeehouse]], plain “coffeehouse” mentions can link to Café too. Learned at each run and shown in previews; exact titles and frontmatter aliases win collisions.',
   apply: (settings, value) => ({ ...settings, includeLearnedAliases: value }),
+};
+
+const INCLUDE_SECTION_LINKS_DESCRIPTOR: ToggleDescriptor = {
+  key: 'includeSectionLinks',
+  name: 'Section Links from Heading Names',
+  desc: 'Also link plain heading-name mentions to sections: writing a unique heading name from another note creates [[Note#Heading|name]]. Headings that appear in several notes are never linked (ambiguous), and exact titles/aliases win collisions.',
+  apply: (settings, value) => ({ ...settings, includeSectionLinks: value }),
 };
 
 const MATCHING_TOGGLE_DESCRIPTORS: readonly ToggleDescriptor[] = [
@@ -312,6 +320,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
     containerEl.createEl('h3', { text: 'Matching' });
     this.addToggleSetting(INCLUDE_ALIASES_DESCRIPTOR);
     this.addToggleSetting(INCLUDE_LEARNED_ALIASES_DESCRIPTOR);
+    this.addToggleSetting(INCLUDE_SECTION_LINKS_DESCRIPTOR);
     this.addMinimumTitleLengthSetting();
     for (const descriptor of MATCHING_TOGGLE_DESCRIPTORS) {
       this.addToggleSetting(descriptor);

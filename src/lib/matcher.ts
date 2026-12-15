@@ -22,6 +22,11 @@ export interface TitleMatch {
   readonly title: string;
   /** Exact text found in the document (original case/accents). */
   readonly matchedText: string;
+  /**
+   * Heading the link points into, when this match came from a section
+   * term (`[[Note#Heading]]` targets, roadmap H2).
+   */
+  readonly section?: string | undefined;
 }
 
 /**
@@ -34,6 +39,11 @@ export interface TitleTerm {
   readonly term: string;
   /** Canonical note title (correct name) the link must point to. */
   readonly title: string;
+  /**
+   * When set, this is a section term: `term` is a heading text and
+   * matches link to `[[title#section]]` instead of the whole note.
+   */
+  readonly section?: string | undefined;
 }
 
 /** Options controlling {@link findTitleMatches}. */
@@ -114,6 +124,8 @@ export interface PreparedTermPattern {
    * directly to search-layer offsets.
    */
   readonly foldedTerm: string;
+  /** Heading target for section terms (see {@link TitleTerm.section}). */
+  readonly section?: string | undefined;
 }
 
 /**
@@ -297,6 +309,13 @@ export interface PreparedTitleIndex {
    * of resolving it silently.
    */
   readonly ambiguousTerms: readonly string[];
+  /**
+   * Distinct section names present in more than one note: never
+   * indexed (unique-only gate, roadmap H2), so a plain mention of
+   * e.g. "Introduction" cannot silently link into a guessed note.
+   * Previews report this count.
+   */
+  readonly ambiguousSectionCount: number;
   /** Aho-Corasick automaton over `patterns`' folded terms (PERF-1). */
   readonly automaton: TitleAutomaton;
 }
@@ -368,13 +387,20 @@ export function prepareTitleIndex(
   const ambiguousKeys = new Set<string>();
   const patterns: PreparedTermPattern[] = [];
 
-  for (const { term, title } of terms) {
+  // Shared admission filter for the uniqueness pre-pass and the main
+  // loop below: returns the normalized layer + key, or undefined when
+  // the term is dropped for any structural/length/ignore reason.
+  const classify = (
+    term: string,
+    title: string,
+    section: string | undefined
+  ): { readonly normalized: string; readonly key: string } | undefined => {
     const normalized = options.ignoreAccents
       ? stripAccentsWithMap(term).text
       : term;
     // A term that normalizes to nothing cannot be matched safely.
     if (normalized.trim() === '') {
-      continue;
+      return undefined;
     }
     // Structural safety (security audit S-01): vault-controlled strings are
     // re-emitted as link syntax. A term carrying a newline or wikilink
@@ -383,14 +409,19 @@ export function prepareTitleIndex(
     // modes a title containing `[ ] | # ^` cannot be represented safely
     // at all (no escaping exists outside tables) and is dropped; markdown
     // targets are percent-encoded, so those titles stay linkable there.
+    // Section terms additionally require a representable heading:
+    // a heading carrying `[ ] | # ^` or a newline can never be emitted
+    // as a `#heading` target (SOTA pitfall, roadmap H2).
     if (
       /[\n\r]/u.test(term) ||
       term.includes('[[') ||
       term.includes(']]') ||
       /[\n\r]/u.test(title) ||
-      (options.linkType !== 'markdown' && /[[\]|#^]/u.test(title))
+      (options.linkType !== 'markdown' && /[[\]|#^]/u.test(title)) ||
+      (section !== undefined &&
+        (/[[\]|#^\n\r]/u.test(section) || section.trim() === ''))
     ) {
-      continue;
+      return undefined;
     }
     const key = normalized.toLowerCase();
     // Minimum length counts code points of the ORIGINAL term (NFC, so
@@ -398,6 +429,43 @@ export function prepareTitleIndex(
     // one-character title pass a minimum of 2.
     const termCodePoints = Array.from(term.normalize('NFC')).length;
     if (termCodePoints < minimum || ignoredKeys.has(key)) {
+      return undefined;
+    }
+    return { normalized, key };
+  };
+
+  // Section uniqueness pre-pass (roadmap H2, gate decision): a heading
+  // text present in more than one enrolled note is never indexed at
+  // all - silently linking "Introduction" into a guessed note repeats
+  // the wrong-target defect class this codebase already fixed for
+  // duplicate basenames. Same-note repeats stay unique (one title).
+  const sectionTitlesByKey = new Map<string, Set<string>>();
+  for (const { term, title, section } of terms) {
+    if (section === undefined) {
+      continue;
+    }
+    const classified = classify(term, title, section);
+    if (classified === undefined) {
+      continue;
+    }
+    const titles = sectionTitlesByKey.get(classified.key) ?? new Set<string>();
+    titles.add(title);
+    sectionTitlesByKey.set(classified.key, titles);
+  }
+  const ambiguousSectionKeys = new Set<string>();
+  for (const [key, titles] of sectionTitlesByKey) {
+    if (titles.size > 1) {
+      ambiguousSectionKeys.add(key);
+    }
+  }
+
+  for (const { term, title, section } of terms) {
+    const classified = classify(term, title, section);
+    if (classified === undefined) {
+      continue;
+    }
+    const { normalized, key } = classified;
+    if (section !== undefined && ambiguousSectionKeys.has(key)) {
       continue;
     }
     const claimedTitle = claimedTitleByKey.get(key);
@@ -418,6 +486,7 @@ export function prepareTitleIndex(
       normalizedLength: normalized.length,
       spaceless,
       foldedTerm: foldLayerText(normalized),
+      ...(section === undefined ? {} : { section }),
     });
   }
 
@@ -431,6 +500,7 @@ export function prepareTitleIndex(
   return {
     patterns,
     ambiguousTerms: ambiguous,
+    ambiguousSectionCount: ambiguousSectionKeys.size,
     automaton: buildAutomaton(patterns),
   };
 }
@@ -537,6 +607,9 @@ export function findTitleMatches(
         end,
         title: preparedPattern.title,
         matchedText: body.slice(start, end),
+        ...(preparedPattern.section === undefined
+          ? {}
+          : { section: preparedPattern.section }),
       });
     }
   }

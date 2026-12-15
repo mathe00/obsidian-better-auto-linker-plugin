@@ -251,6 +251,144 @@ describe('processNoteContent', () => {
     expect(result.changed).toBe(false);
   });
 
+  it('links section names to heading targets when includeSectionLinks is on (H2)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
+    ];
+    const result = processNoteContent({
+      content: 'read the setup part first',
+      entries,
+      settings: { ...createDefaultSettings(), includeSectionLinks: true },
+    });
+    expect(result.content).toBe('read the [[Project#Setup|setup]] part first');
+    expect(result.details[0]?.section).toBe('Setup');
+    expect(result.details[0]?.title).toBe('Project');
+  });
+
+  it('does not link section names by default (toggle off)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
+    ];
+    const result = processNoteContent({
+      content: 'read the setup part first',
+      entries,
+      settings: createDefaultSettings(),
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('renders section links in all three syntaxes end to end', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'Places/Café.md', headings: ['Menu du jour'] },
+    ];
+    const content = 'see the menu du jour today';
+    const markdown = processNoteContent({
+      content,
+      entries,
+      settings: {
+        ...createDefaultSettings(),
+        includeSectionLinks: true,
+        linkType: 'markdown',
+      },
+    });
+    expect(markdown.content).toBe(
+      'see the [menu du jour](Places/Caf%C3%A9.md#Menu%20du%20jour) today'
+    );
+    const simple = processNoteContent({
+      content,
+      entries,
+      settings: {
+        ...createDefaultSettings(),
+        includeSectionLinks: true,
+        linkType: 'simple-wikilink',
+      },
+    });
+    expect(simple.content).toBe(
+      'see the [[Café#Menu du jour|menu du jour]] today'
+    );
+  });
+
+  it('never links an ambiguous heading shared by several notes (unique-only)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Alpha', path: 'A/Alpha.md', headings: ['Introduction'] },
+      { title: 'Beta', path: 'B/Beta.md', headings: ['Introduction'] },
+    ];
+    const result = processNoteContent({
+      content: 'the Introduction explains it',
+      entries,
+      settings: { ...createDefaultSettings(), includeSectionLinks: true },
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('prefers an exact title over a section term claiming the same text', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Setup', path: 'Guides/Setup.md' },
+      { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
+    ];
+    const result = processNoteContent({
+      content: 'read the Setup guide',
+      entries,
+      settings: { ...createDefaultSettings(), includeSectionLinks: true },
+    });
+    expect(result.content).toBe('read the [[Setup]] guide');
+  });
+
+  it('skips its own sections when skipSelfReferences is on', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
+    ];
+    const result = processNoteContent({
+      content: 'this setup section below',
+      entries,
+      settings: { ...createDefaultSettings(), includeSectionLinks: true },
+      selfTitle: 'Project',
+      sourcePath: 'Work/Project.md',
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('keeps section links out of heading lines when skipHeadings is on', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
+    ];
+    const result = processNoteContent({
+      content: '# Setup\nread the setup part',
+      entries,
+      settings: {
+        ...createDefaultSettings(),
+        includeSectionLinks: true,
+        skipHeadings: true,
+      },
+    });
+    expect(result.content).toBe(
+      '# Setup\nread the [[Project#Setup|setup]] part'
+    );
+  });
+
+  it('is idempotent for section links (own output stays protected)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
+    ];
+    const settings = {
+      ...createDefaultSettings(),
+      includeSectionLinks: true,
+    };
+    const once = processNoteContent({
+      content: 'read the setup part',
+      entries,
+      settings,
+    });
+    const twice = processNoteContent({
+      content: once.content,
+      entries,
+      settings,
+    });
+    expect(once.changed).toBe(true);
+    expect(twice.changed).toBe(false);
+    expect(twice.content).toBe(once.content);
+  });
+
   it('restricts created links to onlySurfaces (preview selections, UX-08)', () => {
     const entries: NoteIndexEntry[] = [
       {

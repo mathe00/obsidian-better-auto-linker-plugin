@@ -194,14 +194,16 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       .filter((file) => !this.isExcluded(file.path))
       .sort((a, b) => a.path.localeCompare(b.path));
     let entries: NoteIndexEntry[] = files.map((file) => {
+      const cache = this.app.metadataCache.getFileCache(file);
       const { aliases, frontmatterTitle } = parseNoteFrontmatter(
-        this.app.metadataCache.getFileCache(file)?.frontmatter
+        cache?.frontmatter
       );
       return {
         title: file.basename,
         path: file.path,
         aliases,
         frontmatterTitle,
+        headings: cache?.headings?.map((heading) => heading.heading),
       };
     });
     if (!this.settings.includeLearnedAliases) {
@@ -539,6 +541,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       bundle.prepared.ambiguousTerms,
       dry.content.length * 2 > SNAPSHOT_MAX_BYTES,
       this.countLearnedLinks(dry.details, bundle),
+      bundle.prepared.ambiguousSectionCount,
       (selected) => {
         void this.applyActiveNote(activeFile, bundle, selected);
       }
@@ -626,6 +629,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         snapshotMayTruncate: preview.snapshotEstimateBytes > SNAPSHOT_MAX_BYTES,
         learnedLinkCount: preview.learnedLinkCount,
         unindexedCount: bundle.unindexedCount,
+        ambiguousSectionCount: bundle.prepared.ambiguousSectionCount,
       },
       (selectedFiles) => {
         void this.runVaultApply(selectedFiles, bundle);
@@ -689,7 +693,16 @@ export default class BetterAutoLinkerPlugin extends Plugin {
           rows.push({
             file,
             linksCreated: result.linksCreated,
-            titles: [...new Set(result.details.map((d) => d.title))],
+            // Section matches surface as Title#Heading in the row so
+            // the vault preview never hides where a link would land
+            // (UX-13).
+            titles: [
+              ...new Set(
+                result.details.map((d) =>
+                  d.section === undefined ? d.title : `${d.title}#${d.section}`
+                )
+              ),
+            ],
           });
           // Undo-cap estimate (UX-06): the collector accounts
           // pre-run bytes at length*2; the scanned post-link content

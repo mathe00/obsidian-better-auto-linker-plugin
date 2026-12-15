@@ -200,6 +200,91 @@ describe('buildLink', () => {
     expect(hasUnsafeWikilinkTarget('Plain/Title')).toBe(false);
   });
 
+  it('renders section wikilinks always piped (bare renders "Note > Heading")', () => {
+    const link = buildLink(
+      { ...makeMatch('Project', 'setup'), section: 'Setup' },
+      'Work/Project.md',
+      createDefaultSettings()
+    );
+    expect(link).toBe('[[Project#Setup|setup]]');
+    // Even when the typed text IS the heading, it must stay piped.
+    const exact = buildLink(
+      { ...makeMatch('Project', 'Setup'), section: 'Setup' },
+      'Work/Project.md',
+      createDefaultSettings()
+    );
+    expect(exact).toBe('[[Project#Setup|Setup]]');
+  });
+
+  it('renders section wikilinks with the canonical heading when preserveCase is off', () => {
+    const link = buildLink(
+      { ...makeMatch('Project', 'setup'), section: 'Setup' },
+      'Work/Project.md',
+      { ...createDefaultSettings(), preserveCase: false }
+    );
+    expect(link).toBe('[[Project#Setup|Setup]]');
+  });
+
+  it('renders qualified duplicate section targets', () => {
+    const link = buildLink(
+      { ...makeMatch('Index', 'setup'), section: 'Setup' },
+      'B/Index.md',
+      createDefaultSettings(),
+      { qualifiedTarget: 'B/Index' }
+    );
+    expect(link).toBe('[[B/Index#Setup|setup]]');
+  });
+
+  it('renders simple wikilink sections piped with display text, never bare', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      linkType: 'simple-wikilink' as const,
+    };
+    const kept = buildLink(
+      { ...makeMatch('Project', 'setup'), section: 'Setup' },
+      'Work/Project.md',
+      settings
+    );
+    expect(kept).toBe('[[Project#Setup|setup]]');
+    const canonical = buildLink(
+      { ...makeMatch('Project', 'setup'), section: 'Setup' },
+      'Work/Project.md',
+      { ...settings, preserveCase: false }
+    );
+    expect(canonical).toBe('[[Project#Setup|Setup]]');
+  });
+
+  it('renders markdown section links with an encoded fragment', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      linkType: 'markdown' as const,
+    };
+    const link = buildLink(
+      { ...makeMatch('Café', 'menu du jour'), section: 'Menu du jour' },
+      'Places/Café.md',
+      settings
+    );
+    expect(link).toBe('[menu du jour](Places/Caf%C3%A9.md#Menu%20du%20jour)');
+    const canonical = buildLink(
+      { ...makeMatch('Café', 'menu'), section: 'Menu du jour' },
+      'Places/Café.md',
+      { ...settings, preserveCase: false }
+    );
+    expect(canonical).toBe(
+      '[Menu du jour](Places/Caf%C3%A9.md#Menu%20du%20jour)'
+    );
+  });
+
+  it('escapes the table separator in section wikilinks', () => {
+    const link = buildLink(
+      { ...makeMatch('Project', 'setup'), section: 'Setup' },
+      'Work/Project.md',
+      createDefaultSettings(),
+      { escapePipeForTable: true }
+    );
+    expect(link).toBe('[[Project#Setup\\|setup]]');
+  });
+
   it('falls back to bare-title markdown target without a path', () => {
     const settings = {
       ...createDefaultSettings(),

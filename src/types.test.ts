@@ -166,6 +166,7 @@ describe('normalizePluginSettings', () => {
     const defaults = createDefaultSettings();
     expect(defaults.includeAliases).toBe(true);
     expect(defaults.includeLearnedAliases).toBe(true);
+    expect(defaults.includeSectionLinks).toBe(false);
     expect(defaults.minimumTitleLength).toBe(2);
     expect(defaults.ignoredTitles).toEqual([]);
     expect(defaults.skipHeadings).toBe(false);

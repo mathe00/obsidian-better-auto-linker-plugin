@@ -52,6 +52,13 @@ export interface AutoLinkerSettings {
    */
   includeLearnedAliases: boolean;
   /**
+   * Also link plain section-name mentions to `[[Note#Heading]]`
+   * targets (roadmap H2). Off by default: common heading texts
+   * ("Introduction", "Summary") are noisy match terms, and only
+   * headings unique to one note are ever indexed.
+   */
+  includeSectionLinks: boolean;
+  /**
    * Shortest term (title or alias, original spelling) that may be linked,
    * in characters (code points, NFC). Guards against one-letter titles
    * linking every "a" in the vault. Range 1–10, default 2.
@@ -273,6 +280,7 @@ export function createDefaultSettings(): AutoLinkerSettings {
     excludedFolders: [],
     includeAliases: true,
     includeLearnedAliases: true,
+    includeSectionLinks: false,
     minimumTitleLength: 2,
     ignoredTitles: [],
     skipHeadings: false,
@@ -334,6 +342,10 @@ export function normalizePluginSettings(saved: unknown): AutoLinkerSettings {
     includeLearnedAliases: booleanOr(
       'includeLearnedAliases',
       defaults.includeLearnedAliases
+    ),
+    includeSectionLinks: booleanOr(
+      'includeSectionLinks',
+      defaults.includeSectionLinks
     ),
     minimumTitleLength,
     ignoredTitles: Array.isArray(ignoredCandidate)

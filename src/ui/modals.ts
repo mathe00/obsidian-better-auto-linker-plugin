@@ -193,6 +193,7 @@ export class ActiveNotePreviewModal extends Modal {
     ambiguousTerms: readonly string[],
     private readonly snapshotMayTruncate: boolean,
     private readonly learnedLinkCount: number,
+    private readonly ambiguousSectionCount: number,
     private readonly onApply: (selected: ReadonlySet<string>) => void
   ) {
     super(app);
@@ -219,6 +220,9 @@ export class ActiveNotePreviewModal extends Modal {
             end: detail.matchedText.length,
             title: detail.title,
             matchedText: detail.matchedText,
+            ...(detail.section === undefined
+              ? {}
+              : { section: detail.section }),
           },
           detail.targetPath,
           settings,
@@ -273,6 +277,13 @@ export class ActiveNotePreviewModal extends Modal {
         text:
           `${this.learnedLinkCount} link(s) come from learned aliases ` +
           '(display text already used in existing links in this vault).',
+      });
+    }
+    if (this.ambiguousSectionCount > 0) {
+      this.contentEl.createEl('p', {
+        text:
+          `${this.ambiguousSectionCount} section name(s) exist in ` +
+          'several notes and were not linked (ambiguous).',
       });
     }
     const duplicated = this.groups
@@ -368,6 +379,8 @@ export class VaultPreviewModal extends Modal {
       readonly learnedLinkCount: number;
       /** Eligible notes Obsidian had not indexed yet at harvest (H1). */
       readonly unindexedCount: number;
+      /** Section names shared by several notes, never linked (H2). */
+      readonly ambiguousSectionCount: number;
     },
     private readonly onApply: (selected: readonly TFile[]) => void
   ) {
@@ -433,6 +446,12 @@ export class VaultPreviewModal extends Modal {
       facts.push(
         `${this.info.learnedLinkCount} link(s) come from learned aliases ` +
           '(display text already used in existing links in this vault).'
+      );
+    }
+    if (this.info.ambiguousSectionCount > 0) {
+      facts.push(
+        `${this.info.ambiguousSectionCount} section name(s) exist in ` +
+          'several notes and were not linked (ambiguous).'
       );
     }
     if (this.info.unindexedCount > 0) {

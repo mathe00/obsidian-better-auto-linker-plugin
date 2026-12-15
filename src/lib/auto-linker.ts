@@ -31,6 +31,11 @@ export interface NoteIndexEntry {
    * display texts harvested per run, roadmap H1).
    */
   readonly learnedAliases?: readonly string[] | undefined;
+  /**
+   * Heading texts of the note, in document order (section-link terms,
+   * roadmap H2; only the host's metadata cache knows them).
+   */
+  readonly headings?: readonly string[] | undefined;
 }
 
 /**
@@ -145,6 +150,8 @@ export interface ProcessedMatchDetail {
   readonly qualifiedTarget?: string | undefined;
   /** Whether the match sits on a table row (pipe must be escaped). */
   readonly inTable: boolean;
+  /** Heading the link points into (section matches only, roadmap H2). */
+  readonly section?: string | undefined;
 }
 
 /** Result of processing one note. */
@@ -164,7 +171,8 @@ export interface ProcessNoteResult {
 /**
  * Builds the flat term list for an index: every note's basename first,
  * then frontmatter `title`s, then frontmatter aliases (when enabled),
- * then learned aliases (when enabled, roadmap H1). Order encodes
+ * then learned aliases (when enabled, roadmap H1), then section terms
+ * (when enabled, roadmap H2). Order encodes
  * precedence for the prepared index's first-claimant-wins resolution:
  * an exact file name always beats another note's alias, and a learned
  * surface (inferred) always loses to an authored one (frontmatter).
@@ -172,7 +180,8 @@ export interface ProcessNoteResult {
 export function buildTitleTerms(
   entries: readonly NoteIndexEntry[],
   includeAliases: boolean,
-  includeLearnedAliases = false
+  includeLearnedAliases = false,
+  includeSections = false
 ): TitleTerm[] {
   const terms: TitleTerm[] = [];
   for (const entry of entries) {
@@ -201,6 +210,16 @@ export function buildTitleTerms(
         if (trimmed !== '') {
           terms.push({ term: trimmed, title: entry.title });
         }
+      }
+    }
+  }
+  if (includeSections) {
+    // Section terms last (roadmap H2): a heading spelling loses to
+    // every whole-note term claiming the same surface. Uniqueness
+    // across notes is enforced in the prepared index, not here.
+    for (const entry of entries) {
+      for (const heading of entry.headings ?? []) {
+        terms.push({ term: heading, title: entry.title, section: heading });
       }
     }
   }
@@ -245,7 +264,8 @@ export function prepareIndexForEntries(
     buildTitleTerms(
       entries,
       settings.includeAliases,
-      settings.includeLearnedAliases
+      settings.includeLearnedAliases,
+      settings.includeSectionLinks
     ),
     matcherOptionsFromSettings(settings).prepare
   );
@@ -358,6 +378,7 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
     readonly targetPath: string | undefined;
     readonly qualifiedTarget: string | undefined;
     readonly inTable: boolean;
+    readonly section?: string | undefined;
   }> = [];
   for (const match of matches) {
     const entryPath = resolvePath(match.title);
@@ -403,6 +424,7 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
       targetPath: effectivePath,
       qualifiedTarget,
       inTable,
+      ...(match.section === undefined ? {} : { section: match.section }),
     });
     cursor = match.end;
   }
@@ -426,6 +448,7 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
       targetPath: match.targetPath,
       qualifiedTarget: match.qualifiedTarget,
       inTable: match.inTable,
+      ...(match.section === undefined ? {} : { section: match.section }),
     })),
     optedOut: false,
   };

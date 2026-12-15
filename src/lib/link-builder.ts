@@ -85,6 +85,11 @@ export function buildLink(
       ? value.replace(/(?<!\\)\|/gu, '\\|')
       : value;
   const separator = options?.escapePipeForTable === true ? '\\|' : '|';
+  // Section targets (roadmap H2) are ALWAYS piped in wikilink styles:
+  // a bare [[Note#Heading]] renders as "Note > Heading" visible text,
+  // silently rewriting what the author typed as plain "Heading".
+  const section = match.section;
+  const sectionSuffix = section === undefined ? '' : `#${section}`;
   switch (settings.linkType) {
     case 'simple-wikilink': {
       // Qualified duplicates keep the title as VISIBLE text: a bare
@@ -92,16 +97,30 @@ export function buildLink(
       // A qualified target equal to the bare title (root copy) needs
       // no qualifier at all - never emit [[Title|Title]].
       const qualified = options?.qualifiedTarget;
-      if (qualified === undefined || qualified === match.title) {
+      if (
+        section === undefined &&
+        (qualified === undefined || qualified === match.title)
+      ) {
         return `[[${escapePipes(match.title)}]]`;
       }
-      return `[[${escapePipes(qualified)}${separator}${escapePipes(match.title)}]]`;
+      const baseTarget = qualified ?? match.title;
+      const display =
+        section === undefined
+          ? match.title
+          : settings.preserveCase
+            ? match.matchedText
+            : section;
+      return `[[${escapePipes(baseTarget)}${sectionSuffix}${separator}${escapePipes(display)}]]`;
     }
     case 'wikilink': {
-      const alias = settings.preserveCase ? match.matchedText : match.title;
-      const target = escapePipes(options?.qualifiedTarget ?? match.title);
+      const alias = settings.preserveCase
+        ? match.matchedText
+        : (section ?? match.title);
       const qualified = options?.qualifiedTarget;
+      const targetBase = qualified ?? match.title;
+      const target = escapePipes(`${targetBase}${sectionSuffix}`);
       if (
+        section === undefined &&
         alias === match.title &&
         (qualified === undefined || qualified === match.title)
       ) {
@@ -109,16 +128,23 @@ export function buildLink(
       }
       // Collapse (alias === title) must NOT drop the alias when a
       // qualified target exists: bare [[Folder/Title]] would display
-      // the path instead of the title.
+      // the path instead of the title. Section matches never collapse
+      // for the same reason (bare renders "Note > Heading").
       return `[[${target}${separator}${escapePipes(alias)}]]`;
     }
     case 'markdown': {
-      const rawLabel = settings.preserveCase ? match.matchedText : match.title;
+      const rawLabel = settings.preserveCase
+        ? match.matchedText
+        : (section ?? match.title);
       // The label sits inside [...]: escape brackets/backslash so a crafted
       // title (preserveCase off) cannot close the label and inject syntax.
-      // The target side is already percent-encoded by encodeLinkTarget.
+      // The target side is already percent-encoded by encodeLinkTarget;
+      // the section fragment gets the same per-segment encoding.
       const label = escapePipes(escapeMarkdownLabel(rawLabel));
-      return `[${label}](${encodeLinkTarget(targetPath ?? match.title)})`;
+      const target =
+        encodeLinkTarget(targetPath ?? match.title) +
+        (section === undefined ? '' : `#${encodeLinkTarget(section)}`);
+      return `[${label}](${target})`;
     }
   }
 }

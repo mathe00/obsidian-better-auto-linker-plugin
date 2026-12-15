@@ -597,3 +597,73 @@ describe('Aho-Corasick parity vs regex oracle', () => {
     }
   });
 });
+
+describe('section terms (H2)', () => {
+  it('carries the section on matches from section terms', () => {
+    const prepared = prepareTitleIndex(
+      [{ term: 'Setup', title: 'Project', section: 'Setup' }],
+      { ignoreAccents: true }
+    );
+    const matches = findTitleMatches(
+      'read the setup part',
+      prepared,
+      SETTINGS_BASE
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.title).toBe('Project');
+    expect(matches[0]?.section).toBe('Setup');
+  });
+
+  it('drops headings shared by several notes and counts them (unique-only)', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'Introduction', title: 'Alpha', section: 'Introduction' },
+        { term: 'Introduction', title: 'Beta', section: 'Introduction' },
+        { term: 'Setup', title: 'Alpha', section: 'Setup' },
+      ],
+      { ignoreAccents: true }
+    );
+    expect(prepared.ambiguousSectionCount).toBe(1);
+    expect(
+      prepared.patterns.some((pattern) => pattern.section === 'Introduction')
+    ).toBe(false);
+    expect(
+      prepared.patterns.some((pattern) => pattern.section === 'Setup')
+    ).toBe(true);
+    const matches = findTitleMatches(
+      'the Introduction and Setup parts',
+      prepared,
+      SETTINGS_BASE
+    );
+    expect(matches.map((m) => m.section)).toEqual(['Setup']);
+  });
+
+  it('keeps a heading repeated within one note (still unique)', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'Setup', title: 'Alpha', section: 'Setup' },
+        { term: 'Setup', title: 'Alpha', section: 'Setup' },
+      ],
+      { ignoreAccents: true }
+    );
+    expect(prepared.ambiguousSectionCount).toBe(0);
+    expect(
+      prepared.patterns.filter((pattern) => pattern.section === 'Setup')
+    ).toHaveLength(1);
+  });
+
+  it('drops headings carrying link-syntax characters', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'A|B', title: 'Alpha', section: 'A|B' },
+        { term: 'C# Guide', title: 'Alpha', section: 'C# Guide' },
+        { term: 'Fine', title: 'Alpha', section: 'Fine' },
+      ],
+      { ignoreAccents: true }
+    );
+    expect(prepared.patterns.map((pattern) => pattern.section)).toEqual([
+      'Fine',
+    ]);
+    expect(prepared.ambiguousSectionCount).toBe(0);
+  });
+});
