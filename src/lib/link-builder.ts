@@ -79,7 +79,11 @@ export function buildLink(
     case 'wikilink': {
       const alias = settings.preserveCase ? match.matchedText : match.title;
       const target = escapePipes(options?.qualifiedTarget ?? match.title);
-      if (alias === match.title && options?.qualifiedTarget === undefined) {
+      const qualified = options?.qualifiedTarget;
+      if (
+        alias === match.title &&
+        (qualified === undefined || qualified === match.title)
+      ) {
         return `[[${escapePipes(match.title)}]]`;
       }
       // Collapse (alias === title) must NOT drop the alias when a

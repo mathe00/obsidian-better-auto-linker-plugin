@@ -121,6 +121,16 @@ describe('buildLink', () => {
     expect(collapsed).toBe('[[B/Index|Index]]');
   });
 
+  it('collapses the wikilink branch when the qualified target is the title', () => {
+    const link = buildLink(
+      makeMatch('Index', 'Index'),
+      'Index.md',
+      createDefaultSettings(),
+      { qualifiedTarget: 'Index' }
+    );
+    expect(link).toBe('[[Index]]');
+  });
+
   it('uses a table-escaped separator in the simple qualified branch', () => {
     const link = buildLink(
       makeMatch('Index', 'Index'),
