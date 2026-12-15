@@ -15,6 +15,19 @@ export interface TextRange {
   readonly end: number;
 }
 
+/**
+ * Collects the ranges of every match of a pure pattern (dry-audit
+ * DRY-04): the scanners below differ only in their pattern. Stateful
+ * scanners (toggle, cursor, stack-based) keep their explicit loops.
+ */
+function collectPatternRanges(text: string, pattern: RegExp): TextRange[] {
+  const ranges: TextRange[] = [];
+  for (const match of text.matchAll(pattern)) {
+    ranges.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return ranges;
+}
+
 /** One scanned line: `text` excludes the line terminator. */
 interface LineSlice {
   readonly text: string;
@@ -198,14 +211,7 @@ function markdownLinkRanges(text: string): TextRange[] {
 
 /** Block-level math spans delimited by `$$`. */
 function mathBlockRanges(text: string): TextRange[] {
-  const ranges: TextRange[] = [];
-  for (const match of text.matchAll(/\$\$[\s\S]*?\$\$/gu)) {
-    ranges.push({
-      start: match.index,
-      end: match.index + match[0].length,
-    });
-  }
-  return ranges;
+  return collectPatternRanges(text, /\$\$[\s\S]*?\$\$/gu);
 }
 
 /**
@@ -260,18 +266,12 @@ function obsidianCommentRanges(text: string): TextRange[] {
 
 /** HTML tags including attributes: `<span title="…">`, `</div>`, `<!DOCTYPE …>`. */
 function htmlTagRanges(text: string): TextRange[] {
-  const ranges: TextRange[] = [];
   // A letter (or `/` after `<`) is required so prose comparisons such as
   // `a < b > c` are not mistaken for tags.
-  for (const match of text.matchAll(
+  return collectPatternRanges(
+    text,
     /<\/?[a-zA-Z][^\n>]*>|<![a-zA-Z][^\n>]*>/gu
-  )) {
-    ranges.push({
-      start: match.index,
-      end: match.index + match[0].length,
-    });
-  }
-  return ranges;
+  );
 }
 
 /**
@@ -324,10 +324,10 @@ function looksLikeFilePath(token: string): boolean {
   ) {
     return true;
   }
+  // The caller's token pattern requires at least one `/`, so a slash
+  // always exists here (dead-code audit DC-01: the -1 guard was
+  // unreachable and has been purged with its proof).
   const lastSlash = token.lastIndexOf('/');
-  if (lastSlash === -1) {
-    return false;
-  }
   // Schemeless domain paths (`github.com/user/repo`): the FIRST segment
   // is domain-shaped (dotted labels with a letter TLD of 2+ chars).
   const firstSegment = token.slice(0, token.indexOf('/'));
@@ -350,12 +350,10 @@ function filePathRanges(text: string): TextRange[] {
     if (!looksLikeFilePath(token)) {
       continue;
     }
-    // A token glued to a preceding word character is part of a longer
-    // word (e.g. the tail of a URL path already handled elsewhere).
-    const before = match.index > 0 ? text.charAt(match.index - 1) : '';
-    if (/[\p{L}\p{N}_]/u.test(before)) {
-      continue;
-    }
+    // No preceding-word guard needed (dead-code audit DC-02, purged):
+    // the token pattern's first-segment class is a superset of the word
+    // class, so a match can never start immediately after a word
+    // character - matchAll would have started the token earlier.
     ranges.push({
       start: match.index,
       end: match.index + token.length,
@@ -366,15 +364,10 @@ function filePathRanges(text: string): TextRange[] {
 
 /** Hashtags (`#project`, `#café`) - linking inside one would break the tag. */
 function hashtagRanges(text: string): TextRange[] {
-  const ranges: TextRange[] = [];
-  const tagPattern = /(?<![\p{L}\p{N}_/])#[\p{L}\p{N}_][\p{L}\p{N}_/-]*/gu;
-  for (const match of text.matchAll(tagPattern)) {
-    ranges.push({
-      start: match.index,
-      end: match.index + match[0].length,
-    });
-  }
-  return ranges;
+  return collectPatternRanges(
+    text,
+    /(?<![\p{L}\p{N}_/])#[\p{L}\p{N}_][\p{L}\p{N}_/-]*/gu
+  );
 }
 
 /**
@@ -436,13 +429,7 @@ function referenceLinkRanges(text: string): TextRange[] {
   // Link reference definitions only: footnote definitions (`[^id]: …`)
   // carry ordinary prose after the marker and must stay linkable.
   const definitionPattern = /^[ \t]{0,3}\[(?!\^)[^\]\n]+\]:[^\n]*/gmu;
-  for (const match of text.matchAll(definitionPattern)) {
-    ranges.push({
-      start: match.index,
-      end: match.index + match[0].length,
-    });
-  }
-  return ranges;
+  return [...ranges, ...collectPatternRanges(text, definitionPattern)];
 }
 
 /**
@@ -451,14 +438,7 @@ function referenceLinkRanges(text: string): TextRange[] {
  * into a fake math span.
  */
 function inlineMathRanges(text: string): TextRange[] {
-  const ranges: TextRange[] = [];
-  for (const match of text.matchAll(/\$[^\s$\n](?:[^\n$]*?[^\s$\n])?\$/gu)) {
-    ranges.push({
-      start: match.index,
-      end: match.index + match[0].length,
-    });
-  }
-  return ranges;
+  return collectPatternRanges(text, /\$[^\s$\n](?:[^\n$]*?[^\s$\n])?\$/gu);
 }
 
 /**
@@ -498,14 +478,7 @@ export interface ProtectedRangeOptions {
 
 /** ATX heading lines, protected only when headings are skipped. */
 function headingLineRanges(text: string): TextRange[] {
-  const ranges: TextRange[] = [];
-  for (const match of text.matchAll(/^[ \t]{0,3}#{1,6}[ \t]+[^\n]*/gmu)) {
-    ranges.push({
-      start: match.index,
-      end: match.index + match[0].length,
-    });
-  }
-  return ranges;
+  return collectPatternRanges(text, /^[ \t]{0,3}#{1,6}[ \t]+[^\n]*/gmu);
 }
 
 /**
