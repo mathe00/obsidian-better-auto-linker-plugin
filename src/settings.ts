@@ -39,6 +39,177 @@ export interface SettingsHost {
   saveSettings(): Promise<void>;
 }
 
+/** Boolean setting keys driven by toggle descriptors (U-04). */
+type BooleanSettingKey =
+  | 'preserveCase'
+  | 'includeAliases'
+  | 'ignoreAccents'
+  | 'skipSelfReferences'
+  | 'skipHeadings'
+  | 'firstOccurrenceOnly'
+  | 'previewBeforeApply';
+
+/**
+ * One boolean toggle row, declaratively (U-04/DRY-01): adding a toggle
+ * is one descriptor entry - the adder, the handle registry, the
+ * failed-save resync, and the persist patch all derive from it,
+ * instead of encoding each key at four sites by hand.
+ */
+interface ToggleDescriptor {
+  readonly key: BooleanSettingKey;
+  readonly name: string;
+  readonly desc: string;
+  readonly apply: (
+    settings: AutoLinkerSettings,
+    value: boolean
+  ) => AutoLinkerSettings;
+}
+
+const PRESERVE_CASE_DESCRIPTOR: ToggleDescriptor = {
+  key: 'preserveCase',
+  name: 'Preserve Original Case',
+  desc: 'Keep the casing found in your text ([[Title|oRiginal]] / [oRiginal](…)). Ignored by simple wikilinks.',
+  apply: (settings, value) => ({ ...settings, preserveCase: value }),
+};
+
+const INCLUDE_ALIASES_DESCRIPTOR: ToggleDescriptor = {
+  key: 'includeAliases',
+  name: 'Include Aliases and Frontmatter Titles',
+  desc: 'Also link frontmatter aliases (and the title property) of each note: typing an alias creates a link to the note, keeping the alias as display text.',
+  apply: (settings, value) => ({ ...settings, includeAliases: value }),
+};
+
+const MATCHING_TOGGLE_DESCRIPTORS: readonly ToggleDescriptor[] = [
+  {
+    key: 'ignoreAccents',
+    name: 'Ignore Accents When Matching',
+    desc: "If enabled, 'cafe' in your text can link to a note titled 'Café'.",
+    apply: (settings, value) => ({ ...settings, ignoreAccents: value }),
+  },
+  {
+    key: 'skipSelfReferences',
+    name: 'Skip Self-references',
+    desc: 'Never link a note title inside the note itself.',
+    apply: (settings, value) => ({ ...settings, skipSelfReferences: value }),
+  },
+  {
+    key: 'skipHeadings',
+    name: 'Skip Heading Lines',
+    desc: 'Never create links inside heading lines (# …).',
+    apply: (settings, value) => ({ ...settings, skipHeadings: value }),
+  },
+  {
+    key: 'firstOccurrenceOnly',
+    name: 'Link First Occurrence Only',
+    desc: 'Link only the first mention of each title per note, leaving later mentions as plain text.',
+    apply: (settings, value) => ({
+      ...settings,
+      firstOccurrenceOnly: value,
+    }),
+  },
+  {
+    key: 'previewBeforeApply',
+    name: 'Preview Before Applying',
+    desc: 'Show a reviewable preview (per title for one note, per note for the vault) before any file is rewritten. Turn off to apply immediately.',
+    apply: (settings, value) => ({
+      ...settings,
+      previewBeforeApply: value,
+    }),
+  },
+];
+
+/**
+ * Resyncs a toggle's underlying native input with its value (UX-03):
+ * Obsidian's `setValue` drives the visual knob class but, measured in
+ * the DOM audit, leaves `input.checked` diverged - assistive tech
+ * reads the input, so a rolled-back save must set both.
+ */
+function syncToggleValue(toggle: ToggleComponent, value: boolean): void {
+  toggle.setValue(value);
+  const input = toggle.toggleEl.querySelector('input');
+  if (input instanceof HTMLInputElement) {
+    input.checked = value;
+  }
+}
+
+/**
+ * Disables a toggle for real (UX-11): `setDisabled` only styles the
+ * container (measured: the input stays enabled and focusable), so the
+ * native input's disabled attribute is set too.
+ */
+function setToggleDisabled(toggle: ToggleComponent, disabled: boolean): void {
+  toggle.setDisabled(disabled);
+  const input = toggle.toggleEl.querySelector('input');
+  if (input instanceof HTMLInputElement) {
+    input.disabled = disabled;
+  }
+}
+
+/** Wiring for one debounced multi-line list textarea (U-05/DRY-02). */
+interface DebouncedListFieldSpec {
+  readonly parse: (text: string) => string[];
+  readonly current: () => readonly string[];
+  readonly apply: (values: readonly string[]) => Promise<boolean>;
+  readonly area: () => TextAreaComponent | null;
+}
+
+/**
+ * Debounce/commit state machine for a list textarea (U-05): Obsidian
+ * fires onChange per keystroke, and saving data.json per keystroke
+ * (with silent normalization making the persisted value diverge from
+ * what is typed) is the wrong save model. Commit after a short pause,
+ * on blur, or on hide() — always through the shared normalizer. The
+ * pending text is kept until the write succeeds: on failure the
+ * textarea gets its typed text back and regains focus.
+ */
+class DebouncedListField {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private pendingText: string | null = null;
+
+  constructor(private readonly spec: DebouncedListFieldSpec) {}
+
+  schedule(value: string): void {
+    this.pendingText = value;
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+    }
+    this.timer = setTimeout(() => {
+      this.flush();
+    }, 600);
+  }
+
+  flush(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.pendingText === null) {
+      return;
+    }
+    const text = this.pendingText;
+    const values = this.spec.parse(text);
+    if (values.join('\n') === this.spec.current().join('\n')) {
+      this.pendingText = null;
+      return;
+    }
+    void this.spec.apply(values).then((saved) => {
+      if (this.pendingText !== text) {
+        // Newer typing superseded this commit; its own flush will run.
+        return;
+      }
+      if (saved) {
+        this.pendingText = null;
+      } else {
+        const area = this.spec.area();
+        area?.setValue(text);
+        if (area?.inputEl.isConnected === true) {
+          area.inputEl.focus();
+        }
+      }
+    });
+  }
+}
+
 /** Human labels for the link syntax dropdown. */
 const LINK_TYPE_LABELS: Record<LinkType, string> = {
   wikilink: 'Wikilink (with alias)',
@@ -48,30 +219,21 @@ const LINK_TYPE_LABELS: Record<LinkType, string> = {
 
 /** Settings tab listing every option plus inline documentation. */
 export class AutoLinkerSettingTab extends PluginSettingTab {
-  /** Debounce/commit state for the Excluded Folders textarea. */
-  private excludedFoldersTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingExcludedText: string | null = null;
-  /** Debounce/commit state for the Ignored Titles textarea. */
-  private ignoredTitlesTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingIgnoredText: string | null = null;
   /** Disarm timer for the two-click Restore-defaults confirmation. */
   private resetDisarmTimer: ReturnType<typeof setTimeout> | null = null;
-  /**
-   * Live handle on the Preserve Case toggle so the Link Type dropdown
-   * can disable it while Simple wikilink makes it a no-op.
-   */
-  private preserveCaseToggle: ToggleComponent | null = null;
-  /** Live handles used to resync control values after a failed save. */
+  /** Live dropdown/textarea handles used to resync after a failed save. */
   private linkTypeDropdown: DropdownComponent | null = null;
-  private ignoreAccentsToggle: ToggleComponent | null = null;
-  private skipSelfReferencesToggle: ToggleComponent | null = null;
-  private excludedFoldersText: TextAreaComponent | null = null;
-  private includeAliasesToggle: ToggleComponent | null = null;
   private minimumLengthDropdown: DropdownComponent | null = null;
-  private skipHeadingsToggle: ToggleComponent | null = null;
-  private firstOccurrenceToggle: ToggleComponent | null = null;
-  private previewToggle: ToggleComponent | null = null;
+  private excludedFoldersText: TextAreaComponent | null = null;
   private ignoredTitlesText: TextAreaComponent | null = null;
+  /** Live boolean-toggle handles by key, registered by the descriptor loop. */
+  private readonly toggleControls = new Map<
+    BooleanSettingKey,
+    ToggleComponent
+  >();
+  /** Debounced commit state for the two list textareas (U-05). */
+  private readonly excludedFoldersField: DebouncedListField;
+  private readonly ignoredTitlesField: DebouncedListField;
   /**
    * Serialization queue for settings writes: overlapping whole-object
    * writes to data.json could otherwise complete out of order, and a
@@ -92,6 +254,26 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
   constructor(app: App, plugin: Plugin & SettingsHost) {
     super(app, plugin);
     this.host = plugin;
+    this.excludedFoldersField = new DebouncedListField({
+      parse: parseExcludedFoldersText,
+      current: () => this.host.settings.excludedFolders,
+      apply: (folders) =>
+        this.persistSettings({
+          ...this.host.settings,
+          excludedFolders: [...folders],
+        }),
+      area: () => this.excludedFoldersText,
+    });
+    this.ignoredTitlesField = new DebouncedListField({
+      parse: parseIgnoredTitlesText,
+      current: () => this.host.settings.ignoredTitles,
+      apply: (titles) =>
+        this.persistSettings({
+          ...this.host.settings,
+          ignoredTitles: [...titles],
+        }),
+      area: () => this.ignoredTitlesText,
+    });
   }
 
   /**
@@ -99,8 +281,8 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
    * flush the pending Excluded Folders text and drop any armed timer.
    */
   override hide(): void {
-    this.flushExcludedFolders();
-    this.flushIgnoredTitles();
+    this.excludedFoldersField.flush();
+    this.ignoredTitlesField.flush();
     if (this.resetDisarmTimer !== null) {
       clearTimeout(this.resetDisarmTimer);
       this.resetDisarmTimer = null;
@@ -113,15 +295,20 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
 
     containerEl.createEl('h2', { text: 'Better Auto Linker Settings' });
 
+    // Section headings (UX-10): at 13+ controls the flat tab (docs
+    // below the fold) needs landmarks to scan by.
+    containerEl.createEl('h3', { text: 'Links' });
     this.addLinkTypeSetting();
-    this.addPreserveCaseSetting();
-    this.addIncludeAliasesSetting();
+    this.addToggleSetting(PRESERVE_CASE_DESCRIPTOR);
+
+    containerEl.createEl('h3', { text: 'Matching' });
+    this.addToggleSetting(INCLUDE_ALIASES_DESCRIPTOR);
     this.addMinimumTitleLengthSetting();
-    this.addIgnoreAccentsSetting();
-    this.addSkipSelfReferencesSetting();
-    this.addSkipHeadingsSetting();
-    this.addFirstOccurrenceOnlySetting();
-    this.addPreviewBeforeApplySetting();
+    for (const descriptor of MATCHING_TOGGLE_DESCRIPTORS) {
+      this.addToggleSetting(descriptor);
+    }
+
+    containerEl.createEl('h3', { text: 'Scope' });
     this.addExcludedFoldersSetting();
     this.addIgnoredTitlesSetting();
     this.addResetSettingsSetting();
@@ -191,18 +378,49 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
   private syncControlsFromSettings(): void {
     const settings = this.host.settings;
     this.linkTypeDropdown?.setValue(settings.linkType);
-    this.preserveCaseToggle
-      ?.setValue(settings.preserveCase)
-      .setDisabled(settings.linkType === 'simple-wikilink');
-    this.ignoreAccentsToggle?.setValue(settings.ignoreAccents);
-    this.skipSelfReferencesToggle?.setValue(settings.skipSelfReferences);
+    for (const [key, toggle] of this.toggleControls) {
+      syncToggleValue(toggle, settings[key]);
+    }
+    this.syncPreserveCaseDisabled();
     this.excludedFoldersText?.setValue(settings.excludedFolders.join('\n'));
-    this.includeAliasesToggle?.setValue(settings.includeAliases);
     this.minimumLengthDropdown?.setValue(String(settings.minimumTitleLength));
-    this.skipHeadingsToggle?.setValue(settings.skipHeadings);
-    this.firstOccurrenceToggle?.setValue(settings.firstOccurrenceOnly);
-    this.previewToggle?.setValue(settings.previewBeforeApply);
     this.ignoredTitlesText?.setValue(settings.ignoredTitles.join('\n'));
+  }
+
+  /**
+   * Mirrors "Preserve Case is a no-op under simple wikilinks" into the
+   * live control (UX-11: really disabled, input included).
+   */
+  private syncPreserveCaseDisabled(): void {
+    const toggle = this.toggleControls.get('preserveCase');
+    if (toggle !== undefined) {
+      setToggleDisabled(
+        toggle,
+        this.host.settings.linkType === 'simple-wikilink'
+      );
+    }
+  }
+
+  /** Generic boolean-toggle adder driven by a descriptor (U-04). */
+  private addToggleSetting(descriptor: ToggleDescriptor): void {
+    new Setting(this.containerEl)
+      .setName(descriptor.name)
+      .setDesc(descriptor.desc)
+      .addToggle((toggle) => {
+        this.toggleControls.set(descriptor.key, toggle);
+        toggle.setValue(this.host.settings[descriptor.key]);
+        if (descriptor.key === 'preserveCase') {
+          setToggleDisabled(
+            toggle,
+            this.host.settings.linkType === 'simple-wikilink'
+          );
+        }
+        return toggle.onChange((value) => {
+          void this.persistSettings(
+            descriptor.apply(this.host.settings, value)
+          );
+        });
+      });
   }
 
   private addLinkTypeSetting(): void {
@@ -213,6 +431,8 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       )
       .addDropdown((dropdown) => {
         this.linkTypeDropdown = dropdown;
+        // Programmatic name for the bare <select> (UX-11).
+        dropdown.selectEl.setAttribute('aria-label', 'Link Type');
         for (const linkType of LINK_TYPES) {
           dropdown.addOption(linkType, LINK_TYPE_LABELS[linkType]);
         }
@@ -228,46 +448,9 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
             });
             // Preserve Case has no effect under simple wikilinks: mirror
             // that in the control instead of only documenting it.
-            this.preserveCaseToggle?.setDisabled(value === 'simple-wikilink');
-          });
-      });
-  }
-
-  private addPreserveCaseSetting(): void {
-    new Setting(this.containerEl)
-      .setName('Preserve Original Case')
-      .setDesc(
-        'Keep the casing found in your text ([[Title|oRiginal]] / [oRiginal](…)). Ignored by simple wikilinks.'
-      )
-      .addToggle((toggle) => {
-        this.preserveCaseToggle = toggle;
-        return toggle
-          .setValue(this.host.settings.preserveCase)
-          .setDisabled(this.host.settings.linkType === 'simple-wikilink')
-          .onChange((value) => {
-            void this.persistSettings({
-              ...this.host.settings,
-              preserveCase: value,
-            });
-          });
-      });
-  }
-
-  private addIncludeAliasesSetting(): void {
-    new Setting(this.containerEl)
-      .setName('Include Aliases and Frontmatter Titles')
-      .setDesc(
-        'Also link frontmatter aliases (and the title property) of each note: typing an alias creates a link to the note, keeping the alias as display text.'
-      )
-      .addToggle((toggle) => {
-        this.includeAliasesToggle = toggle;
-        return toggle
-          .setValue(this.host.settings.includeAliases)
-          .onChange((value) => {
-            void this.persistSettings({
-              ...this.host.settings,
-              includeAliases: value,
-            });
+            // (persistSettings already assigned the new settings
+            // synchronously, so the helper reads the fresh link type.)
+            this.syncPreserveCaseDisabled();
           });
       });
   }
@@ -280,6 +463,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       )
       .addDropdown((dropdown) => {
         this.minimumLengthDropdown = dropdown;
+        dropdown.selectEl.setAttribute('aria-label', 'Minimum Title Length');
         for (
           let length = MINIMUM_TITLE_LENGTH_MIN;
           length <= MINIMUM_TITLE_LENGTH_MAX;
@@ -306,97 +490,6 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       });
   }
 
-  private addIgnoreAccentsSetting(): void {
-    new Setting(this.containerEl)
-      .setName('Ignore Accents When Matching')
-      .setDesc(
-        "If enabled, 'cafe' in your text can link to a note titled 'Café'."
-      )
-      .addToggle((toggle) => {
-        this.ignoreAccentsToggle = toggle;
-        return toggle
-          .setValue(this.host.settings.ignoreAccents)
-          .onChange((value) => {
-            void this.persistSettings({
-              ...this.host.settings,
-              ignoreAccents: value,
-            });
-          });
-      });
-  }
-
-  private addSkipSelfReferencesSetting(): void {
-    new Setting(this.containerEl)
-      .setName('Skip Self-references')
-      .setDesc('Never link a note title inside the note itself.')
-      .addToggle((toggle) => {
-        this.skipSelfReferencesToggle = toggle;
-        return toggle
-          .setValue(this.host.settings.skipSelfReferences)
-          .onChange((value) => {
-            void this.persistSettings({
-              ...this.host.settings,
-              skipSelfReferences: value,
-            });
-          });
-      });
-  }
-
-  private addSkipHeadingsSetting(): void {
-    new Setting(this.containerEl)
-      .setName('Skip Heading Lines')
-      .setDesc('Never create links inside heading lines (# …).')
-      .addToggle((toggle) => {
-        this.skipHeadingsToggle = toggle;
-        return toggle
-          .setValue(this.host.settings.skipHeadings)
-          .onChange((value) => {
-            void this.persistSettings({
-              ...this.host.settings,
-              skipHeadings: value,
-            });
-          });
-      });
-  }
-
-  private addFirstOccurrenceOnlySetting(): void {
-    new Setting(this.containerEl)
-      .setName('Link First Occurrence Only')
-      .setDesc(
-        'Link only the first mention of each title per note, leaving later mentions as plain text.'
-      )
-      .addToggle((toggle) => {
-        this.firstOccurrenceToggle = toggle;
-        return toggle
-          .setValue(this.host.settings.firstOccurrenceOnly)
-          .onChange((value) => {
-            void this.persistSettings({
-              ...this.host.settings,
-              firstOccurrenceOnly: value,
-            });
-          });
-      });
-  }
-
-  private addPreviewBeforeApplySetting(): void {
-    new Setting(this.containerEl)
-      .setName('Preview Before Applying')
-      .setDesc(
-        'Show a reviewable preview (per title for one note, per note for the vault) before any file is rewritten. Turn off to apply immediately.'
-      )
-      .addToggle((toggle) => {
-        this.previewToggle = toggle;
-        return toggle
-          .setValue(this.host.settings.previewBeforeApply)
-          .onChange((value) => {
-            void this.persistSettings({
-              ...this.host.settings,
-              previewBeforeApply: value,
-            });
-          });
-      });
-  }
-
   private addExcludedFoldersSetting(): void {
     new Setting(this.containerEl)
       .setName('Excluded Folders')
@@ -405,77 +498,20 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       )
       .addTextArea((text) => {
         this.excludedFoldersText = text;
+        text.inputEl.setAttribute('aria-label', 'Excluded Folders');
         text
           .setPlaceholder('Archive\nTemplates/Subfolder')
           .setValue(this.host.settings.excludedFolders.join('\n'))
           .onChange((value) => {
-            this.scheduleExcludedFoldersSave(value);
+            this.excludedFoldersField.schedule(value);
           });
         // Commit on blur too: leaving the field must persist immediately,
         // not wait for the debounce timer. hide() flushes as a backstop.
         text.inputEl.addEventListener('blur', () => {
-          this.flushExcludedFolders();
+          this.excludedFoldersField.flush();
         });
         return text;
       });
-  }
-
-  /**
-   * Debounces textarea commits: Obsidian fires onChange per keystroke,
-   * and saving data.json per keystroke (with silent trim/filter making
-   * the persisted value diverge from what is typed) is the wrong save
-   * model for a multi-line text control. Commit after a short pause,
-   * on blur, or on hide() — always through the shared normalizer.
-   */
-  private scheduleExcludedFoldersSave(value: string): void {
-    this.pendingExcludedText = value;
-    if (this.excludedFoldersTimer !== null) {
-      clearTimeout(this.excludedFoldersTimer);
-    }
-    this.excludedFoldersTimer = setTimeout(() => {
-      this.flushExcludedFolders();
-    }, 600);
-  }
-
-  /**
-   * Commits any pending Excluded Folders text (no-op when unchanged).
-   * The pending text is kept until the write succeeds: on failure the
-   * textarea gets its typed text back (the rollback resync overwrote
-   * it with the on-disk value) and regains focus, instead of the typed
-   * folders silently vanishing.
-   */
-  private flushExcludedFolders(): void {
-    if (this.excludedFoldersTimer !== null) {
-      clearTimeout(this.excludedFoldersTimer);
-      this.excludedFoldersTimer = null;
-    }
-    if (this.pendingExcludedText === null) {
-      return;
-    }
-    const text = this.pendingExcludedText;
-    const folders = parseExcludedFoldersText(text);
-    if (folders.join('\n') === this.host.settings.excludedFolders.join('\n')) {
-      this.pendingExcludedText = null;
-      return;
-    }
-    void this.persistSettings({
-      ...this.host.settings,
-      excludedFolders: folders,
-    }).then((saved) => {
-      if (this.pendingExcludedText !== text) {
-        // Newer typing superseded this commit; its own flush will run.
-        return;
-      }
-      if (saved) {
-        this.pendingExcludedText = null;
-      } else {
-        const area = this.excludedFoldersText;
-        area?.setValue(text);
-        if (area?.inputEl.isConnected === true) {
-          area.inputEl.focus();
-        }
-      }
-    });
   }
 
   private addIgnoredTitlesSetting(): void {
@@ -486,63 +522,19 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       )
       .addTextArea((text) => {
         this.ignoredTitlesText = text;
+        text.inputEl.setAttribute('aria-label', 'Ignored Titles');
         text
           .setPlaceholder('TODO\nIntroduction')
           .setValue(this.host.settings.ignoredTitles.join('\n'))
           .onChange((value) => {
-            this.scheduleIgnoredTitlesSave(value);
+            this.ignoredTitlesField.schedule(value);
           });
         // Same commit-on-blur model as Excluded Folders.
         text.inputEl.addEventListener('blur', () => {
-          this.flushIgnoredTitles();
+          this.ignoredTitlesField.flush();
         });
         return text;
       });
-  }
-
-  /** Debounces Ignored Titles commits, mirroring the folders textarea. */
-  private scheduleIgnoredTitlesSave(value: string): void {
-    this.pendingIgnoredText = value;
-    if (this.ignoredTitlesTimer !== null) {
-      clearTimeout(this.ignoredTitlesTimer);
-    }
-    this.ignoredTitlesTimer = setTimeout(() => {
-      this.flushIgnoredTitles();
-    }, 600);
-  }
-
-  /** Commits pending Ignored Titles text; restores typed text on failure. */
-  private flushIgnoredTitles(): void {
-    if (this.ignoredTitlesTimer !== null) {
-      clearTimeout(this.ignoredTitlesTimer);
-      this.ignoredTitlesTimer = null;
-    }
-    if (this.pendingIgnoredText === null) {
-      return;
-    }
-    const text = this.pendingIgnoredText;
-    const titles = parseIgnoredTitlesText(text);
-    if (titles.join('\n') === this.host.settings.ignoredTitles.join('\n')) {
-      this.pendingIgnoredText = null;
-      return;
-    }
-    void this.persistSettings({
-      ...this.host.settings,
-      ignoredTitles: titles,
-    }).then((saved) => {
-      if (this.pendingIgnoredText !== text) {
-        return;
-      }
-      if (saved) {
-        this.pendingIgnoredText = null;
-      } else {
-        const area = this.ignoredTitlesText;
-        area?.setValue(text);
-        if (area?.inputEl.isConnected === true) {
-          area.inputEl.focus();
-        }
-      }
-    });
   }
 
   /**
@@ -557,7 +549,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
     new Setting(this.containerEl)
       .setName('Restore Default Settings')
       .setDesc(
-        'Reset the link type, toggles, and excluded folders to their defaults.'
+        'Reset ALL settings — link type, every toggle, minimum title length, excluded folders and ignored titles — to their defaults.'
       )
       .addButton((button) => {
         button.setButtonText('Restore defaults').onClick(() => {
