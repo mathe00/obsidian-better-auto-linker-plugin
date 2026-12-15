@@ -72,19 +72,40 @@ export const MINIMUM_TITLE_LENGTH_MIN = 1;
 export const MINIMUM_TITLE_LENGTH_MAX = 10;
 
 /**
- * Normalizes one user-typed folder path segment-wise: split on `/`, trim
- * each segment, drop empty and `.` segments, rejoin. This makes every
- * natural spelling mean the same vault-relative folder — `Archive`,
- * `/Archive`, `./Archive`, `Archive/`, `/./Archive`, `Templates//Sub`,
- * `Templates/./Sub` — including combinations a fixed-order strip loop
+ * Hard caps for persisted list settings (security audit S-03): a shipped
+ * `data.json` with unbounded lists stalls every command (the exclusion
+ * check is per-file). First entries win; overlong entries are dropped
+ * (truncating user terms silently would change their meaning).
+ */
+export const MAX_SETTINGS_LIST_ENTRIES = 1000;
+/** Maximum accepted length (UTF-16 units) of one persisted list entry. */
+export const MAX_SETTINGS_LIST_ENTRY_CHARS = 512;
+
+/**
+ * Normalizes one user-typed folder path segment-wise with lexical `..`
+ * resolution: split on `/`, trim each segment, drop empty and `.`
+ * segments, let `..` pop the previous segment (a `..` at the root is
+ * dropped — vault-relative paths cannot escape the root). This makes
+ * every natural spelling mean the same vault-relative folder —
+ * `Archive`, `/Archive`, `./Archive`, `Archive/../Archive` (→ `Archive`,
+ * security audit S-04: previously kept verbatim, so it excluded nothing
+ * and failed OPEN) — including combinations a fixed-order strip loop
  * would miss. A lone `.` or `/` normalizes to the empty string.
  */
 function normalizeExcludedFolder(folder: string): string {
-  return folder
-    .split('/')
-    .map((segment) => segment.trim())
-    .filter((segment) => segment !== '' && segment !== '.')
-    .join('/');
+  const segments: string[] = [];
+  for (const rawSegment of folder.split('/')) {
+    const segment = rawSegment.trim();
+    if (segment === '' || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments.join('/');
 }
 
 /**
@@ -100,11 +121,18 @@ export function normalizeExcludedFolders(value: unknown): string[] {
   const seen = new Set<string>();
   const folders: string[] = [];
   for (const item of value) {
-    if (typeof item !== 'string') {
+    if (
+      typeof item !== 'string' ||
+      folders.length >= MAX_SETTINGS_LIST_ENTRIES
+    ) {
       continue;
     }
     const normalized = normalizeExcludedFolder(item);
-    if (normalized === '' || seen.has(normalized)) {
+    if (
+      normalized === '' ||
+      normalized.length > MAX_SETTINGS_LIST_ENTRY_CHARS ||
+      seen.has(normalized)
+    ) {
       continue;
     }
     seen.add(normalized);
@@ -135,12 +163,19 @@ export function normalizeIgnoredTitles(value: unknown): string[] {
   const seen = new Set<string>();
   const titles: string[] = [];
   for (const item of value) {
-    if (typeof item !== 'string') {
+    if (
+      typeof item !== 'string' ||
+      titles.length >= MAX_SETTINGS_LIST_ENTRIES
+    ) {
       continue;
     }
     const trimmed = item.trim();
     const key = trimmed.toLowerCase();
-    if (trimmed === '' || seen.has(key)) {
+    if (
+      trimmed === '' ||
+      trimmed.length > MAX_SETTINGS_LIST_ENTRY_CHARS ||
+      seen.has(key)
+    ) {
       continue;
     }
     seen.add(key);
@@ -167,13 +202,40 @@ export function isPathExcluded(
   path: string,
   excludedFolders: readonly string[]
 ): boolean {
+  // Case-insensitive (security audit S-04): exclusion is a protective
+  // control and must not fail open on case-insensitive filesystems
+  // (default Windows/macOS) where `archive` does not match `Archive/`.
+  // On case-sensitive systems this can only over-exclude a pair of
+  // folders differing solely by case — the safe direction here.
+  const pathKey = path.toLowerCase();
   return excludedFolders.some((folder) => {
-    const normalized = normalizeExcludedFolder(folder);
+    const normalized = normalizeExcludedFolder(folder).toLowerCase();
     return (
       normalized !== '' &&
-      (path === normalized || path.startsWith(`${normalized}/`))
+      (pathKey === normalized || pathKey.startsWith(`${normalized}/`))
     );
   });
+}
+
+/**
+ * Builds an exclusion predicate with normalization done ONCE
+ * (security audit S-03): {@link isPathExcluded} renormalizes every
+ * folder for every path, which is O(files × folders) of pure string
+ * work before any matching starts. Command runs build one predicate
+ * per settings snapshot and reuse it for the whole vault scan.
+ */
+export function createExcludedFolderPredicate(
+  excludedFolders: readonly string[]
+): (path: string) => boolean {
+  const folded = normalizeExcludedFolders(excludedFolders).map((folder) =>
+    folder.toLowerCase()
+  );
+  return (path: string): boolean => {
+    const pathKey = path.toLowerCase();
+    return folded.some(
+      (folder) => pathKey === folder || pathKey.startsWith(`${folder}/`)
+    );
+  };
 }
 
 /** Factory returning fresh defaults so callers never share mutable state. */

@@ -2,7 +2,10 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_SETTINGS_LIST_ENTRIES,
+  MAX_SETTINGS_LIST_ENTRY_CHARS,
   createDefaultSettings,
+  createExcludedFolderPredicate,
   isPathExcluded,
   normalizeExcludedFolders,
   normalizeIgnoredTitles,
@@ -94,6 +97,49 @@ describe('normalizePluginSettings', () => {
     expect(isPathExcluded('Archive/Note.md', ['/Archive/'])).toBe(true);
     expect(isPathExcluded('Archive/Note.md', [])).toBe(false);
     expect(isPathExcluded('Archive/Note.md', [''])).toBe(false);
+  });
+
+  it('resolves .. segments instead of failing open (S-04)', () => {
+    expect(normalizeExcludedFolders(['Archive/../Archive'])).toEqual([
+      'Archive',
+    ]);
+    expect(normalizeExcludedFolders(['../Archive'])).toEqual(['Archive']);
+    expect(normalizeExcludedFolders(['a/b/../../c'])).toEqual(['c']);
+    expect(isPathExcluded('Archive/Note.md', ['../Archive'])).toBe(true);
+  });
+
+  it('matches excluded folders case-insensitively (S-04)', () => {
+    expect(isPathExcluded('Archive/Note.md', ['archive'])).toBe(true);
+    expect(isPathExcluded('archive/Note.md', ['ARCHIVE'])).toBe(true);
+    expect(isPathExcluded('Archive2/Note.md', ['archive'])).toBe(false);
+  });
+
+  it('caps persisted list settings (S-03)', () => {
+    const many = Array.from(
+      { length: MAX_SETTINGS_LIST_ENTRIES + 50 },
+      (_, i) => `Folder${i}`
+    );
+    expect(normalizeExcludedFolders(many)).toHaveLength(
+      MAX_SETTINGS_LIST_ENTRIES
+    );
+    const hugeEntry = 'x'.repeat(MAX_SETTINGS_LIST_ENTRY_CHARS + 1);
+    expect(normalizeExcludedFolders([hugeEntry, 'Keep'])).toEqual(['Keep']);
+    expect(normalizeIgnoredTitles([hugeEntry, 'Keep'])).toEqual(['Keep']);
+    const manyTitles = Array.from(
+      { length: MAX_SETTINGS_LIST_ENTRIES + 50 },
+      (_, i) => `Title${i}`
+    );
+    expect(normalizeIgnoredTitles(manyTitles)).toHaveLength(
+      MAX_SETTINGS_LIST_ENTRIES
+    );
+  });
+
+  it('builds a reusable exclusion predicate (S-03)', () => {
+    const test = createExcludedFolderPredicate(['Archive', 'Templates/Sub']);
+    expect(test('Archive/Note.md')).toBe(true);
+    expect(test('templates/sub/Note.md')).toBe(true);
+    expect(test('Archive2/Note.md')).toBe(false);
+    expect(createExcludedFolderPredicate([])('Archive/Note.md')).toBe(false);
   });
 
   it('migrates legacy v1 settings silently', () => {

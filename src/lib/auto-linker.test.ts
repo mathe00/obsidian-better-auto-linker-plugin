@@ -9,6 +9,7 @@ import {
   captureSnapshotContent,
   createSnapshotCollector,
   discardSnapshotContent,
+  isAutoLinkOptOutValue,
   processNoteContent,
   type NoteIndexEntry,
 } from './auto-linker';
@@ -413,6 +414,30 @@ describe('processNoteContent', () => {
       sourcePath: 'Elsewhere/Note.md',
     });
     expect(result.content).toBe('see the [[Index|index]] page');
+  });
+
+  it('honors the host-parsed opt-out the text parser cannot see (S-05)', () => {
+    // Quoted YAML key: the hand parser misses it, Obsidian's frontmatter
+    // does not — the union must still produce an untouched note.
+    const result = processNoteContent({
+      content: '---\n"better-auto-linker": off\n---\nProject X here.',
+      entries: INDEX,
+      settings: createDefaultSettings(),
+      frontmatterOptOut: true,
+    });
+    expect(result.optedOut).toBe(true);
+    expect(result.changed).toBe(false);
+  });
+
+  it('classifies parsed opt-out values', () => {
+    expect(isAutoLinkOptOutValue(false)).toBe(true);
+    expect(isAutoLinkOptOutValue('off')).toBe(true);
+    expect(isAutoLinkOptOutValue(' OFF ')).toBe(true);
+    expect(isAutoLinkOptOutValue('no')).toBe(true);
+    expect(isAutoLinkOptOutValue(true)).toBe(false);
+    expect(isAutoLinkOptOutValue('on')).toBe(false);
+    expect(isAutoLinkOptOutValue(undefined)).toBe(false);
+    expect(isAutoLinkOptOutValue(0)).toBe(false);
   });
 
   it('skips heading lines when skipHeadings is on', () => {

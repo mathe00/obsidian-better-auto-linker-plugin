@@ -58,6 +58,14 @@ export interface ProcessNoteArgs {
         sourcePath: string | undefined
       ) => string | undefined)
     | undefined;
+  /**
+   * Authoritative opt-out from the host's parsed frontmatter (security
+   * audit S-05): when true the note is never rewritten, unioned with the
+   * pure text parser below — either source opting out wins, so spellings
+   * the hand parser misses (quoted keys, flow maps, duplicate keys) are
+   * still honored exactly as Obsidian's YAML reads them.
+   */
+  readonly frontmatterOptOut?: boolean | undefined;
 }
 
 /** One created link, positioned in the full content (frontmatter included). */
@@ -193,9 +201,27 @@ export function prepareIndexForEntries(
  * Whether a frontmatter block opts this note out of auto-linking:
  * `better-auto-linker: off` (also `false`/`no`, case-insensitive).
  */
+/**
+ * Whether a parsed frontmatter VALUE opts the note out: boolean `false`
+ * or the strings `off`/`false`/`no` (case-insensitive, trimmed). This is
+ * the host-side check (security audit S-05) — unioned with the pure text
+ * parser {@link hasAutoLinkOptOut} so YAML spellings the parser cannot
+ * see (quoted keys, flow mappings, duplicate keys) still protect the note.
+ */
+export function isAutoLinkOptOutValue(value: unknown): boolean {
+  if (value === false) {
+    return true;
+  }
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const lowered = value.trim().toLowerCase();
+  return lowered === 'off' || lowered === 'false' || lowered === 'no';
+}
+
 export function hasAutoLinkOptOut(frontmatter: string): boolean {
   const isOptOutValue = (value: string): boolean =>
-    value === 'off' || value === 'false' || value === 'no';
+    isAutoLinkOptOutValue(value);
   // Block-scalar tracking: lines inside a `key: |`/`>` block are literal
   // text, never keys - an example opt-out line quoted there must not
   // silently opt the whole note out. When the block scalar IS our key's
@@ -300,7 +326,7 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
 
   const { frontmatter, body } = splitFrontmatter(args.content);
 
-  if (hasAutoLinkOptOut(frontmatter)) {
+  if (args.frontmatterOptOut === true || hasAutoLinkOptOut(frontmatter)) {
     return { ...unchanged, optedOut: true };
   }
 

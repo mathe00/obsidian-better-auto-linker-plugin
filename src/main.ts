@@ -9,7 +9,7 @@
 import { MarkdownView, Modal, Notice, Plugin, TFile } from 'obsidian';
 import { type App } from 'obsidian';
 import {
-  isPathExcluded,
+  createExcludedFolderPredicate,
   normalizePluginSettings,
   type AutoLinkerSettings,
 } from './types';
@@ -17,6 +17,7 @@ import {
   captureSnapshotContent,
   createSnapshotCollector,
   discardSnapshotContent,
+  isAutoLinkOptOutValue,
   prepareIndexForEntries,
   processNoteContent,
   type NoteIndexEntry,
@@ -65,6 +66,14 @@ export default class BetterAutoLinkerPlugin extends Plugin {
   private lastRunSnapshotTruncated = false;
   /** Re-entrancy guard: at most one applying/scan run at a time. */
   private activeRun = false;
+  /**
+   * Exclusion predicate cached by settings-array identity (S-03):
+   * normalization runs once per settings snapshot, not per file.
+   */
+  private excludedPredicateCache: {
+    readonly source: readonly string[];
+    readonly test: (path: string) => boolean;
+  } | null = null;
 
   override async onload(): Promise<void> {
     this.settings = normalizePluginSettings(await this.loadData());
@@ -106,11 +115,29 @@ export default class BetterAutoLinkerPlugin extends Plugin {
 
   /**
    * Whether a vault path lives under one of the excluded folders.
-   * Segment-boundary matching (see `isPathExcluded`): excluding `Archive`
-   * never excludes `Archive2/…`.
+   * Segment-boundary matching (see `createExcludedFolderPredicate`):
+   * excluding `Archive` never excludes `Archive2/…`.
    */
   private isExcluded(path: string): boolean {
-    return isPathExcluded(path, this.settings.excludedFolders);
+    const folders = this.settings.excludedFolders;
+    if (this.excludedPredicateCache?.source !== folders) {
+      this.excludedPredicateCache = {
+        source: folders,
+        test: createExcludedFolderPredicate(folders),
+      };
+    }
+    return this.excludedPredicateCache.test(path);
+  }
+
+  /**
+   * Authoritative opt-out from Obsidian's parsed frontmatter (S-05):
+   * quoted keys, flow mappings and duplicate keys are read by the YAML
+   * parser here even where the pure text parser cannot see them. The
+   * pipeline unions this with the parser — either source opts out.
+   */
+  private frontmatterOptOut(file: TFile): boolean {
+    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    return isAutoLinkOptOutValue(frontmatter?.['better-auto-linker']);
   }
 
   /**
@@ -235,6 +262,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
           settings: bundle.settings,
           selfTitle: file.basename,
           sourcePath: file.path,
+          frontmatterOptOut: this.frontmatterOptOut(file),
           onlyTitles: options?.onlyTitles,
           markdownTargetFor: (entryPath, sourcePath) =>
             this.markdownTargetFor(entryPath, sourcePath),
@@ -277,6 +305,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         settings: bundle.settings,
         selfTitle: file.basename,
         sourcePath: file.path,
+        frontmatterOptOut: this.frontmatterOptOut(file),
         markdownTargetFor: (entryPath, sourcePath) =>
           this.markdownTargetFor(entryPath, sourcePath),
       });
