@@ -47,6 +47,18 @@ describe('computeProtectedRanges', () => {
     expect(isProtected(text, text.lastIndexOf('Café'))).toBe(false);
   });
 
+  it('counts fence indent in columns, not chars (judge R7 F1)', () => {
+    // Space+tab reaches column 4: indented code, not a fence opener,
+    // so the later ``` OPENS an unclosed fence over the trailing text.
+    const desync = ' \t```\nCafé code\n```\ncafe';
+    expect(isProtected(desync, desync.indexOf('Café code'))).toBe(true);
+    expect(isProtected(desync, desync.indexOf('cafe'))).toBe(true);
+    // A <=3-column indent still opens (and the fence still closes).
+    const fenced = '  ```\nCafé code\n```\ncafe';
+    expect(isProtected(fenced, fenced.indexOf('Café code'))).toBe(true);
+    expect(isProtected(fenced, fenced.indexOf('cafe'))).toBe(false);
+  });
+
   it('protects inline single-backtick code spans', () => {
     const text = 'see `Project X` now';
     expect(isProtected(text, text.indexOf('Project'))).toBe(true);
@@ -175,6 +187,24 @@ describe('computeProtectedRanges', () => {
     expect(isProtected(prose, prose.indexOf('Café'))).toBe(false);
   });
 
+  it('does not end a tag at a quoted > (judge R7 H1)', () => {
+    const doubleQuoted = '<a href="x>Café"> cafe';
+    expect(isProtected(doubleQuoted, doubleQuoted.indexOf('Café'))).toBe(true);
+    expect(isProtected(doubleQuoted, doubleQuoted.indexOf('cafe'))).toBe(false);
+    const singleQuoted = "<a href='x>Café'> cafe";
+    expect(isProtected(singleQuoted, singleQuoted.indexOf('Café'))).toBe(true);
+    expect(isProtected(singleQuoted, singleQuoted.indexOf('cafe'))).toBe(false);
+  });
+
+  it('protects attributes of a tag spanning lines (judge R7 H2)', () => {
+    const multiline = '<a\ntitle="Café"> cafe';
+    expect(isProtected(multiline, multiline.indexOf('Café'))).toBe(true);
+    expect(isProtected(multiline, multiline.indexOf('cafe'))).toBe(false);
+    const indented = '<a\n href="Café"> cafe';
+    expect(isProtected(indented, indented.indexOf('Café'))).toBe(true);
+    expect(isProtected(indented, indented.indexOf('cafe'))).toBe(false);
+  });
+
   it('protects Obsidian %% comments%%, closed or running to EOF', () => {
     const closed = 'before %% Café hidden %% after Café';
     expect(isProtected(closed, closed.indexOf('Café'))).toBe(true);
@@ -227,6 +257,31 @@ describe('computeProtectedRanges', () => {
     expect(
       ranges.some((range) => bodyPos >= range.start && bodyPos < range.end)
     ).toBe(false);
+  });
+
+  it('counts heading indent in columns, not chars (judge R7 F1)', () => {
+    // Space+tab reaches column 4: not an ATX heading, so skipHeadings
+    // must not protect the line. A <=3-column prefix still is one.
+    const tabbed = 'intro\n \t# Café heading\ncafe';
+    const tabbedPos = tabbed.indexOf('Café');
+    const tabbedRanges = computeProtectedRanges(tabbed, {
+      skipHeadings: true,
+    });
+    expect(
+      tabbedRanges.some(
+        (range) => tabbedPos >= range.start && tabbedPos < range.end
+      )
+    ).toBe(false);
+    const spaced = 'intro\n  # Café heading\ncafe';
+    const spacedPos = spaced.indexOf('Café');
+    const spacedRanges = computeProtectedRanges(spaced, {
+      skipHeadings: true,
+    });
+    expect(
+      spacedRanges.some(
+        (range) => spacedPos >= range.start && spacedPos < range.end
+      )
+    ).toBe(true);
   });
 
   it('does not close a long fence with a shorter fence line', () => {
