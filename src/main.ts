@@ -703,20 +703,33 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       }
       try {
         let addedHere = 0;
+        const writeState = { optedOutAtWrite: false };
         await this.app.fileManager.processFrontMatter(
           file,
           (frontmatter: Record<string, unknown>) => {
-            // Preserve every existing entry verbatim (judge R1 D5b):
-            // non-string YAML values in `aliases` are the user's data,
-            // never silently dropped by an append. Dedupe compares
-            // string entries case-insensitively.
+            // Authoritative re-check inside the write callback
+            // (security re-audit R2-03): the cache-based check before
+            // opening the modal can stale; the object being written
+            // is read here, at write time. An opt-out that landed
+            // while the modal was open aborts this note's write.
+            if (isAutoLinkOptOutValue(frontmatter['better-auto-linker'])) {
+              writeState.optedOutAtWrite = true;
+              return;
+            }
+            // Preserve every existing entry verbatim (judge R1 D5b,
+            // re-audit R2-04): non-string YAML values in `aliases`
+            // (numbers, nested values, even a scalar) are the user's
+            // data, never silently dropped or clobbered by an append.
+            // Dedupe compares string entries case-insensitively.
             const current: unknown = frontmatter['aliases'];
             const list: unknown[] =
               typeof current === 'string'
                 ? [current]
                 : Array.isArray(current)
                   ? [...(current as readonly unknown[])]
-                  : [];
+                  : current === undefined || current === null
+                    ? []
+                    : [current];
             for (const term of terms) {
               const already = list.some(
                 (existing) =>
@@ -731,6 +744,10 @@ export default class BetterAutoLinkerPlugin extends Plugin {
             frontmatter['aliases'] = list;
           }
         );
+        if (writeState.optedOutAtWrite) {
+          failedPaths.push(file.path);
+          continue;
+        }
         // Counts reflect what the dedupe actually appended (D5),
         // not how many rows were checked in the modal.
         addedAliases += addedHere;

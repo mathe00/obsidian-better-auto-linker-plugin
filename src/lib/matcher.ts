@@ -396,7 +396,14 @@ export function prepareTitleIndex(
       foldLayerText(termKey(title, options.ignoreAccents))
     )
   );
-  const claimedTitleByKey = new Map<string, string>();
+  const claimedByKey = new Map<
+    string,
+    {
+      readonly title: string;
+      readonly ownerPath: string | undefined;
+      readonly pattern: PreparedTermPattern;
+    }
+  >();
   const ambiguous: string[] = [];
   const ambiguousKeys = new Set<string>();
   const patterns: PreparedTermPattern[] = [];
@@ -454,12 +461,15 @@ export function prepareTitleIndex(
   };
 
   // Section uniqueness pre-pass (roadmap H2, gate decision): a heading
-  // text present in more than one enrolled note is never indexed at
+  // text present in more than one enrolled NOTE is never indexed at
   // all - silently linking "Introduction" into a guessed note repeats
   // the wrong-target defect class this codebase already fixed for
-  // duplicate basenames. Same-note repeats stay unique (one title).
-  const sectionTitlesByKey = new Map<string, Set<string>>();
-  for (const { term, title, section } of terms) {
+  // duplicate basenames. Identity is the owning note's PATH when the
+  // term carries one (security re-audit R2-01: two duplicate-basename
+  // copies sharing a heading are two notes, not one unique title);
+  // repeats inside one note stay unique.
+  const sectionOwnersByKey = new Map<string, Set<string>>();
+  for (const { term, title, section, ownerPath } of terms) {
     if (section === undefined) {
       continue;
     }
@@ -467,13 +477,13 @@ export function prepareTitleIndex(
     if (classified === undefined) {
       continue;
     }
-    const titles = sectionTitlesByKey.get(classified.key) ?? new Set<string>();
-    titles.add(title);
-    sectionTitlesByKey.set(classified.key, titles);
+    const owners = sectionOwnersByKey.get(classified.key) ?? new Set<string>();
+    owners.add(ownerPath ?? title);
+    sectionOwnersByKey.set(classified.key, owners);
   }
   const ambiguousSectionKeys = new Set<string>();
-  for (const [key, titles] of sectionTitlesByKey) {
-    if (titles.size > 1) {
+  for (const [key, owners] of sectionOwnersByKey) {
+    if (owners.size > 1) {
       ambiguousSectionKeys.add(key);
     }
   }
@@ -487,17 +497,35 @@ export function prepareTitleIndex(
     if (section !== undefined && ambiguousSectionKeys.has(key)) {
       continue;
     }
-    const claimedTitle = claimedTitleByKey.get(key);
-    if (claimedTitle !== undefined) {
-      if (claimedTitle !== title && !ambiguousKeys.has(key)) {
+    const claimed = claimedByKey.get(key);
+    if (claimed !== undefined) {
+      // Owner conflict (security re-audit R2-01): the same surface
+      // authored by two different copies (learned alias taught by
+      // both A/Index and B/Index links, or learned-vs-section across
+      // copies) is ambiguous even though the title matches - drop
+      // the earlier pattern too, so neither copy silently wins.
+      const ownerConflict =
+        claimed.title === title &&
+        claimed.ownerPath !== undefined &&
+        ownerPath !== undefined &&
+        claimed.ownerPath !== ownerPath;
+      if (
+        (claimed.title !== title || ownerConflict) &&
+        !ambiguousKeys.has(key)
+      ) {
         ambiguousKeys.add(key);
         ambiguous.push(term);
+        if (ownerConflict) {
+          const at = patterns.indexOf(claimed.pattern);
+          if (at !== -1) {
+            patterns.splice(at, 1);
+          }
+        }
       }
       continue;
     }
-    claimedTitleByKey.set(key, title);
     const spaceless = SPACELESS_SCRIPT_CHAR.test(normalized);
-    patterns.push({
+    const pattern: PreparedTermPattern = {
       term,
       title,
       key,
@@ -507,7 +535,9 @@ export function prepareTitleIndex(
       foldedTerm: foldLayerText(normalized),
       ...(section === undefined ? {} : { section }),
       ...(ownerPath === undefined ? {} : { ownerPath }),
-    });
+    };
+    claimedByKey.set(key, { title, ownerPath, pattern });
+    patterns.push(pattern);
   }
 
   // Longest terms first so "Machine Learning" beats "Learning" during

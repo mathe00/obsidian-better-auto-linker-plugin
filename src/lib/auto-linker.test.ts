@@ -379,6 +379,102 @@ describe('processNoteContent', () => {
     );
   });
 
+  it('scans crafted single-line bodies in linear time (security R2-02)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    // Sizes chosen so the linear scans finish in milliseconds even
+    // under coverage instrumentation, while the old quadratic
+    // regex rescans needed seconds at 100KB (security R2-02 repro).
+    const hostileWikilinks = '['.repeat(20_000) + ']] cafe here';
+    const startWiki = performance.now();
+    const wikiResult = processNoteContent({
+      content: hostileWikilinks,
+      entries: INDEX,
+      settings,
+    });
+    const wikiMs = performance.now() - startWiki;
+    expect(wikiMs).toBeLessThan(2500);
+    expect(wikiResult.content).toContain('[[Café|cafe]]');
+    const hostileMarkdown = '[x]('.repeat(6_000) + ' cafe here';
+    const startMd = performance.now();
+    const mdResult = processNoteContent({
+      content: hostileMarkdown,
+      entries: INDEX,
+      settings,
+    });
+    const mdMs = performance.now() - startMd;
+    expect(mdMs).toBeLessThan(2500);
+    expect(mdResult.content).toContain('[[Café|cafe]]');
+  });
+
+  it('covers linear-scan edge branches for existing links (coverage)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    // Overlapping excluded ranges (block+inline math share a start;
+    // inline code inside a fence merges) + markdown link counted.
+    const merged = processNoteContent({
+      content: '$$x$$ ```\n`code`\n``` [see](Places/Café.md) cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(merged.changed).toBe(false);
+    // Existing link before any excluded range (binary-search miss).
+    const before = processNoteContent({
+      content: '[[Café]] ```\ncode\n``` cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(before.changed).toBe(false);
+    // Unterminated wikilink line is skipped; the closed link on the
+    // next line still counts.
+    const unterminated = processNoteContent({
+      content: '[[oops cafe\n[[Café]] cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(unterminated.changed).toBe(false);
+    // Angle destination without '>' on the line: not a link.
+    const badAngle = processNoteContent({
+      content: '[see](<Places/Café.md) cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(badAngle.content).toBe('[see](<Places/Café.md) [[Café|cafe]]');
+    // Destination running to end-of-line without ')': not a link.
+    const destEol = processNoteContent({
+      content: 'cafe [see](Places/Café.md',
+      entries: INDEX,
+      settings,
+    });
+    expect(destEol.content).toBe('[[Café|cafe]] [see](Places/Café.md');
+    // Quoted markdown titles (both quote styles) still count.
+    const doubleQuoted = processNoteContent({
+      content: '[see](Places/Café.md "the place") cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(doubleQuoted.changed).toBe(false);
+    const singleQuoted = processNoteContent({
+      content: "[see](Places/Café.md 'the place') cafe",
+      entries: INDEX,
+      settings,
+    });
+    expect(singleQuoted.changed).toBe(false);
+    // Unterminated quoted title: not a countable link.
+    const badQuote = processNoteContent({
+      content: '[see](Places/Café.md "unterminated) cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(badQuote.content).toBe(
+      '[see](Places/Café.md "unterminated) [[Café|cafe]]'
+    );
+  });
+
   it('counts an existing section link as the first occurrence (S1)', () => {
     const entries: NoteIndexEntry[] = [
       { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },

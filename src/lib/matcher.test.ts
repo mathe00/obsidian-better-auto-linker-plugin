@@ -731,6 +731,42 @@ describe('section terms (H2)', () => {
     expect(matches.map((m) => m.section)).toEqual(['Setup']);
   });
 
+  it('treats the same heading in two duplicate-basename copies as ambiguous (R2-01)', () => {
+    const prepared = prepareTitleIndex(
+      [
+        {
+          term: 'Setup',
+          title: 'Index',
+          section: 'Setup',
+          ownerPath: 'A/Index.md',
+        },
+        {
+          term: 'Setup',
+          title: 'Index',
+          section: 'Setup',
+          ownerPath: 'B/Index.md',
+        },
+      ],
+      { ignoreAccents: true }
+    );
+    expect(prepared.ambiguousSectionCount).toBe(1);
+    expect(
+      prepared.patterns.some((pattern) => pattern.section === 'Setup')
+    ).toBe(false);
+  });
+
+  it('drops learned surfaces claimed by two copies of one title (R2-01)', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'brew', title: 'Café', ownerPath: 'A/Café.md' },
+        { term: 'brew', title: 'Café', ownerPath: 'B/Café.md' },
+      ],
+      { ignoreAccents: true }
+    );
+    expect(prepared.ambiguousTerms).toEqual(['brew']);
+    expect(prepared.patterns).toHaveLength(0);
+  });
+
   it('keeps a heading repeated within one note (still unique)', () => {
     const prepared = prepareTitleIndex(
       [

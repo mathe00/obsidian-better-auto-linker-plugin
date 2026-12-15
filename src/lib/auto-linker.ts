@@ -289,43 +289,36 @@ export function prepareIndexForEntries(
   );
 }
 
+/** Per-entries-array resolution maps, built once and reused across notes. */
+interface LinkedTargetMaps {
+  readonly byPathNoExt: Map<string, string>;
+  readonly byPathNoExtLower: Map<string, string>;
+  readonly surfaceToPath: Map<string, string>;
+}
+
 /**
- * Resolved paths of entries the body ALREADY links to (roadmap S1,
- * judge R1 D1-D3): with `firstOccurrenceOnly`, an existing link
- * counts as the first occurrence FOR THAT TARGET ENTRY, so plain
- * mentions resolving to the same entry stay plain - while a link
- * to a different duplicate-basename copy does not suppress them.
- *
- * Targets resolve the way Obsidian would: folder-qualified targets
- * match by path (extension/fragment stripped, markdown targets
- * percent-decoded); bare targets prefer a same-folder title copy,
- * then any title/alias surface (frontmatter or learned) of an
- * entry. Angle-bracket markdown destinations count; unencoded
- * space targets are not valid links and never partially capture.
- * Matches inside code/math/comment ranges are ignored - a link
- * shown in a code sample teaches nothing (range heads are matched
- * after trimming, so indented fences count as fences).
+ * Resolution maps keyed by the entries array identity (bundle arrays
+ * are frozen per run and shared by every note): without this, vault
+ * runs rebuild O(entries) maps per note (security re-audit R2-02).
  */
-function existingLinkedEntryPaths(
-  body: string,
-  ignoreAccents: boolean,
+const linkedTargetMapsCache = new WeakMap<
+  readonly NoteIndexEntry[],
+  Map<boolean, LinkedTargetMaps>
+>();
+
+function linkedTargetMaps(
   entries: readonly NoteIndexEntry[],
-  entriesByTitle: ReadonlyMap<string, readonly NoteIndexEntry[]>,
-  sourcePath: string | undefined
-): Set<string> {
-  const excludedRanges = computeProtectedRanges(body).filter((range) => {
-    const head = body.slice(range.start, range.start + 24).trimStart();
-    return (
-      head.startsWith('`') ||
-      head.startsWith('~~~') ||
-      head.startsWith('$') ||
-      head.startsWith('<!--')
-    );
-  });
-  const inExcluded = (position: number): boolean =>
-    excludedRanges.some(
-      (range) => position >= range.start && position < range.end
-    );
+  ignoreAccents: boolean
+): LinkedTargetMaps {
+  let byFlag = linkedTargetMapsCache.get(entries);
+  if (byFlag === undefined) {
+    byFlag = new Map<boolean, LinkedTargetMaps>();
+    linkedTargetMapsCache.set(entries, byFlag);
+  }
+  const cached = byFlag.get(ignoreAccents);
+  if (cached !== undefined) {
+    return cached;
+  }
   const byPathNoExt = new Map<string, string>();
   const byPathNoExtLower = new Map<string, string>();
   const surfaceToPath = new Map<string, string>();
@@ -353,6 +346,95 @@ function existingLinkedEntryPaths(
       }
     }
   }
+  const maps: LinkedTargetMaps = {
+    byPathNoExt,
+    byPathNoExtLower,
+    surfaceToPath,
+  };
+  byFlag.set(ignoreAccents, maps);
+  return maps;
+}
+
+/**
+ * Resolved paths of entries the body ALREADY links to (roadmap S1,
+ * judge R1 D1-D3): with `firstOccurrenceOnly`, an existing link
+ * counts as the first occurrence FOR THAT TARGET ENTRY, so plain
+ * mentions resolving to the same entry stay plain - while a link
+ * to a different duplicate-basename copy does not suppress them.
+ *
+ * Targets resolve the way Obsidian would: folder-qualified targets
+ * match by path (extension/fragment stripped, markdown targets
+ * percent-decoded); bare targets prefer a same-folder title copy,
+ * then any title/alias surface (frontmatter or learned) of an
+ * entry. Angle-bracket markdown destinations count; unencoded
+ * space targets are not valid links and never partially capture.
+ * Matches inside code/math/comment ranges are ignored - a link
+ * shown in a code sample teaches nothing (range heads are matched
+ * after trimming, so indented fences count as fences).
+ */
+function existingLinkedEntryPaths(
+  body: string,
+  ignoreAccents: boolean,
+  entries: readonly NoteIndexEntry[],
+  entriesByTitle: ReadonlyMap<string, readonly NoteIndexEntry[]>,
+  sourcePath: string | undefined
+): Set<string> {
+  const rawExcluded = computeProtectedRanges(body).filter((range) => {
+    const head = body.slice(range.start, range.start + 24).trimStart();
+    return (
+      head.startsWith('`') ||
+      head.startsWith('~~~') ||
+      head.startsWith('$') ||
+      head.startsWith('<!--')
+    );
+  });
+  // Sorted + merged once, then binary-searched per candidate open:
+  // a linear .some per open is O(opens × ranges) on crafted bodies
+  // (security re-audit R2-02, same class as the W2 scanner fixes).
+  rawExcluded.sort((a, b) =>
+    a.start !== b.start ? a.start - b.start : a.end - b.end
+  );
+  const excludedRanges: Array<{ start: number; end: number }> = [];
+  for (const range of rawExcluded) {
+    const last = excludedRanges[excludedRanges.length - 1];
+    if (last !== undefined && range.start <= last.end) {
+      if (range.end > last.end) {
+        excludedRanges[excludedRanges.length - 1] = {
+          start: last.start,
+          end: range.end,
+        };
+      }
+    } else {
+      excludedRanges.push({ start: range.start, end: range.end });
+    }
+  }
+  const inExcluded = (position: number): boolean => {
+    let lo = 0;
+    let hi = excludedRanges.length - 1;
+    let candidate = -1;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const range = excludedRanges[mid];
+      if (range === undefined) {
+        break;
+      }
+      if (range.start <= position) {
+        candidate = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (candidate === -1) {
+      return false;
+    }
+    const range = excludedRanges[candidate];
+    return range !== undefined && position < range.end;
+  };
+  const { byPathNoExt, byPathNoExtLower, surfaceToPath } = linkedTargetMaps(
+    entries,
+    ignoreAccents
+  );
   const sourceFolder =
     sourcePath === undefined ? undefined : folderOf(sourcePath);
   const resolveTarget = (rawTarget: string): string | undefined => {
@@ -393,20 +475,116 @@ function existingLinkedEntryPaths(
       paths.add(resolved);
     }
   };
-  for (const match of body.matchAll(/\[\[([^\]\n]+)\]\]/gu)) {
-    if (!inExcluded(match.index)) {
-      addTarget((match[1] ?? '').split('|')[0] ?? '');
+  // Single monotonic pass per syntax (security re-audit R2-02):
+  // regex matchAll over the whole body is quadratic on crafted
+  // single-line input (every unmatched '[[' rescans to end of line).
+  // Cursor scans below advance monotonically; a failed open skips
+  // to end-of-line because no later open on that line can close
+  // either (the first ']]' / '](' search already covered the line).
+  let cursor = 0;
+  while (cursor < body.length) {
+    const open = body.indexOf('[[', cursor);
+    if (open === -1) {
+      break;
     }
+    if (inExcluded(open)) {
+      cursor = open + 2;
+      continue;
+    }
+    const newlineAt = body.indexOf('\n', open + 2);
+    const lineEnd = newlineAt === -1 ? body.length : newlineAt;
+    let close = -1;
+    for (let at = open + 2; at + 1 < lineEnd; at += 1) {
+      if (body[at] === ']' && body[at + 1] === ']') {
+        close = at;
+        break;
+      }
+    }
+    if (close === -1) {
+      cursor = lineEnd + 1;
+      continue;
+    }
+    addTarget(body.slice(open + 2, close).split('|')[0] ?? '');
+    cursor = close + 2;
   }
-  for (const match of body.matchAll(
-    /!?\[[^\]\n]*\]\((<[^>\n]+>|[^\s]+)(?:\s+["'][^"']*["'])?\)/gu
-  )) {
-    if (!inExcluded(match.index)) {
-      const raw = match[1] ?? '';
-      addTarget(
-        raw.startsWith('<') && raw.endsWith('>') ? raw.slice(1, -1) : raw
-      );
+  let markdownCursor = 0;
+  while (markdownCursor < body.length) {
+    const openBracket = body.indexOf('[', markdownCursor);
+    if (openBracket === -1) {
+      break;
     }
+    if (inExcluded(openBracket)) {
+      markdownCursor = openBracket + 1;
+      continue;
+    }
+    const newlineAt = body.indexOf('\n', openBracket + 1);
+    const lineEnd = newlineAt === -1 ? body.length : newlineAt;
+    let labelClose = -1;
+    for (let at = openBracket + 1; at + 1 < lineEnd; at += 1) {
+      if (body[at] === ']' && body[at + 1] === '(') {
+        labelClose = at;
+        break;
+      }
+    }
+    if (labelClose === -1) {
+      markdownCursor = lineEnd + 1;
+      continue;
+    }
+    let at = labelClose + 2;
+    let rawTarget: string | undefined;
+    let destHitLineEnd = false;
+    if (body[at] === '<') {
+      const gt = body.indexOf('>', at + 1);
+      if (gt !== -1 && gt < lineEnd) {
+        rawTarget = body.slice(at + 1, gt);
+        at = gt + 1;
+      } else {
+        destHitLineEnd = true;
+      }
+    } else {
+      const destStart = at;
+      while (
+        at < lineEnd &&
+        body[at] !== ')' &&
+        body[at] !== ' ' &&
+        body[at] !== '\t'
+      ) {
+        at += 1;
+      }
+      rawTarget = body.slice(destStart, at);
+      destHitLineEnd = at >= lineEnd;
+    }
+    if (destHitLineEnd) {
+      // Destination ran to end-of-line without closing: no later
+      // '[' on this line can complete either (R2-02) - skip the line.
+      markdownCursor = lineEnd + 1;
+      continue;
+    }
+    if (rawTarget === undefined || rawTarget === '') {
+      markdownCursor = labelClose + 2;
+      continue;
+    }
+    while (at < lineEnd && (body[at] === ' ' || body[at] === '\t')) {
+      at += 1;
+    }
+    const quote = body[at];
+    if (quote === '"' || quote === "'") {
+      const closeQuote = body.indexOf(quote, at + 1);
+      if (closeQuote === -1 || closeQuote >= lineEnd) {
+        markdownCursor = labelClose + 2;
+        continue;
+      }
+      at = closeQuote + 1;
+      while (at < lineEnd && (body[at] === ' ' || body[at] === '\t')) {
+        at += 1;
+      }
+    }
+    if (body[at] !== ')') {
+      markdownCursor = labelClose + 2;
+      continue;
+    }
+    addTarget(rawTarget);
+    markdownCursor = at + 1;
   }
   return paths;
 }

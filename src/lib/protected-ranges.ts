@@ -200,7 +200,11 @@ function markdownLinkRanges(text: string): TextRange[] {
       targetEnd += 1;
     }
     if (text.charAt(targetEnd) !== ')') {
-      cursor = labelEnd + 1;
+      // No ')' exists between this '(' and end-of-line, so no later
+      // '[' on this line can complete a target either (re-audit
+      // R2-02: resuming at labelEnd+1 rescans the line per bracket,
+      // quadratic on inputs like '[x](' * N). Skip the whole line.
+      cursor = targetEnd + 1;
       continue;
     }
     ranges.push({ start: open, end: targetEnd + 1 });
