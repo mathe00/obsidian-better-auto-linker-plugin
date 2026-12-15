@@ -18,7 +18,8 @@
     "perf:bench": "bun scripts/perf-bench.mts",
     "perf:check": "bun scripts/perf-bench.mts --check scripts/perf-baseline.json",
     "demo:check": "bun scripts/demo-check.mts",
-    "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run demo:check && bun run build"
+    "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run demo:check && bun run build",
+    "validate": "bun run check"
   },
   "keywords": [
     "obsidian",
