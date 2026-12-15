@@ -160,4 +160,124 @@ describe('stripAccentsWithMap', () => {
       expect(map).toHaveLength(text.length);
     }
   });
+
+  it('holds the index invariant over a seeded token corpus (PBT-1)', () => {
+    // Deterministic PRNG (mulberry32, fixed seed): failures reproduce
+    // byte-for-byte, no property framework or new dependency needed.
+    let seed = 0xc0ffee;
+    const next = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    // Every SPECIAL_FOLDS/PUNCTUATION_FOLDS key, combining sequences,
+    // astral chars, lone surrogates, CJK.
+    const TOKENS = [
+      'a',
+      'Z',
+      '0',
+      ' ',
+      'é',
+      'e\u0301',
+      'ß',
+      'ẞ',
+      'æ',
+      'Æ',
+      'œ',
+      'Œ',
+      'ø',
+      'Ø',
+      'đ',
+      'Đ',
+      'ł',
+      'Ł',
+      'þ',
+      'Þ',
+      'ð',
+      'Ð',
+      '\u00A0',
+      '\u202F',
+      '\u2007',
+      '\u2018',
+      '\u2019',
+      '\u201C',
+      '\u201E',
+      '\u00AB',
+      '\u00BB',
+      '\u2014',
+      '\u2212',
+      '\u200B',
+      '😀',
+      '\u{10000}',
+      '日本',
+      '\uD800',
+      '\uDC00',
+      'ñ',
+      'ü',
+      '\u0301',
+    ];
+    for (let i = 0; i < 3000; i += 1) {
+      const length = Math.floor(next() * 24);
+      let source = '';
+      for (let k = 0; k < length; k += 1) {
+        source += TOKENS[Math.floor(next() * TOKENS.length)] ?? '';
+      }
+      const { text, map } = stripAccentsWithMap(source);
+      expect(map).toHaveLength(text.length);
+      // Every map slot is a code-point start in the source, non-decreasing.
+      const starts = new Set<number>();
+      let offset = 0;
+      for (const ch of source) {
+        starts.add(offset);
+        offset += ch.length;
+      }
+      let previous = -1;
+      for (const mapped of map) {
+        expect(mapped).toBeGreaterThanOrEqual(previous);
+        expect(starts.has(mapped)).toBe(true);
+        previous = mapped;
+      }
+      // Stripping is idempotent on its own output.
+      expect(stripAccentsWithMap(text).text).toBe(text);
+    }
+  });
+
+  it('round-trips escapeRegExp over a seeded metachar corpus (PBT-2)', () => {
+    let seed = 0xbadc0de;
+    const next = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const TOKENS = [
+      '.',
+      '*',
+      '+',
+      '?',
+      '^',
+      '$',
+      '{',
+      '}',
+      '(',
+      ')',
+      '|',
+      '[',
+      ']',
+      '\\',
+      'a',
+      'é',
+    ];
+    for (let i = 0; i < 500; i += 1) {
+      const length = Math.floor(next() * 12);
+      let source = '';
+      for (let k = 0; k < length; k += 1) {
+        source += TOKENS[Math.floor(next() * TOKENS.length)] ?? '';
+      }
+      const pattern = new RegExp(`^${escapeRegExp(source)}$`, 'u');
+      expect(pattern.test(source)).toBe(true);
+      expect(pattern.test(`${source}x`)).toBe(false);
+    }
+  });
 });

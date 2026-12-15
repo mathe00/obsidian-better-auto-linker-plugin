@@ -204,6 +204,17 @@ describe('computeProtectedRanges', () => {
     expect(computeProtectedRanges('a yes/no question')).toEqual([]);
   });
 
+  it('handles file-path edges at offset 0 and numeric TLDs (T-15)', () => {
+    const atStart = 'docs/café.md is open';
+    expect(isProtected(atStart, atStart.indexOf('café'))).toBe(true);
+    // Numeric or one-letter "TLDs" are not domains; no dot in the last
+    // segment either, so these tokens stay linkable prose.
+    const numeric = 'see example.123/notes here';
+    expect(isProtected(numeric, numeric.indexOf('notes'))).toBe(false);
+    const shortTld = 'a.b/notes here';
+    expect(isProtected(shortTld, shortTld.indexOf('notes'))).toBe(false);
+  });
+
   it('leaves footnote definition prose linkable', () => {
     const text = 'claim[^1]\n\n[^1]: Meeting at noon with Café';
     expect(isProtected(text, text.indexOf('Meeting'))).toBe(false);

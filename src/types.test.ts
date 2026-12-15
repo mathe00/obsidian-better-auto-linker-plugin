@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_SETTINGS_LIST_ENTRIES,
   MAX_SETTINGS_LIST_ENTRY_CHARS,
+  cloneSettings,
   createDefaultSettings,
   createExcludedFolderPredicate,
   isPathExcluded,
@@ -187,6 +188,27 @@ describe('normalizePluginSettings', () => {
     expect(
       normalizePluginSettings({ minimumTitleLength: '3' }).minimumTitleLength
     ).toBe(2);
+    // Exact bounds are accepted (off-by-one mutants at the range check).
+    expect(
+      normalizePluginSettings({ minimumTitleLength: 1 }).minimumTitleLength
+    ).toBe(1);
+    expect(
+      normalizePluginSettings({ minimumTitleLength: 10 }).minimumTitleLength
+    ).toBe(10);
+  });
+
+  it('clones settings with independent list arrays (EX-2)', () => {
+    const original = {
+      ...createDefaultSettings(),
+      excludedFolders: ['Archive'],
+      ignoredTitles: ['Noise'],
+    };
+    const clone = cloneSettings(original);
+    expect(clone).toEqual(original);
+    clone.excludedFolders.push('Mutated');
+    clone.ignoredTitles.push('Mutated');
+    expect(original.excludedFolders).toEqual(['Archive']);
+    expect(original.ignoredTitles).toEqual(['Noise']);
   });
 
   it('coerces malformed v2.1 booleans to defaults', () => {

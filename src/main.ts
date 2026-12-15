@@ -9,6 +9,7 @@
 import { MarkdownView, Modal, Notice, Plugin, TFile } from 'obsidian';
 import { type App } from 'obsidian';
 import {
+  cloneSettings,
   createExcludedFolderPredicate,
   normalizePluginSettings,
   type AutoLinkerSettings,
@@ -17,6 +18,7 @@ import {
   captureSnapshotContent,
   createSnapshotCollector,
   discardSnapshotContent,
+  duplicateTitlesOf,
   isAutoLinkOptOutValue,
   prepareIndexForEntries,
   processNoteContent,
@@ -26,6 +28,7 @@ import {
   type SnapshotCollector,
 } from './lib/auto-linker';
 import type { PreparedTitleIndex } from './lib/matcher';
+import { parseNoteFrontmatter } from './lib/note-metadata';
 import { buildLink } from './lib/link-builder';
 import { AutoLinkerSettingTab } from './settings';
 
@@ -152,22 +155,14 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       .getMarkdownFiles()
       .filter((file) => !this.isExcluded(file.path))
       .map((file) => {
-        const frontmatter =
-          this.app.metadataCache.getFileCache(file)?.frontmatter;
-        const rawAliases: unknown = frontmatter?.['aliases'];
-        const aliases = Array.isArray(rawAliases)
-          ? rawAliases.filter(
-              (alias): alias is string => typeof alias === 'string'
-            )
-          : typeof rawAliases === 'string'
-            ? [rawAliases]
-            : [];
-        const fmTitle: unknown = frontmatter?.['title'];
+        const { aliases, frontmatterTitle } = parseNoteFrontmatter(
+          this.app.metadataCache.getFileCache(file)?.frontmatter
+        );
         return {
           title: file.basename,
           path: file.path,
           aliases,
-          frontmatterTitle: typeof fmTitle === 'string' ? fmTitle : undefined,
+          frontmatterTitle,
         };
       })
       .sort((a, b) => a.path.localeCompare(b.path));
@@ -176,22 +171,11 @@ export default class BetterAutoLinkerPlugin extends Plugin {
   /** Builds entries + compiled index once for a whole command run. */
   private buildBundle(): IndexBundle {
     const entries = this.buildIndex();
-    const counts = new Map<string, number>();
-    for (const entry of entries) {
-      counts.set(entry.title, (counts.get(entry.title) ?? 0) + 1);
-    }
-    const duplicateTitles = [...counts.entries()]
-      .filter(([, count]) => count > 1)
-      .map(([title]) => title);
     return {
       entries,
       prepared: prepareIndexForEntries(entries, this.settings),
-      settings: {
-        ...this.settings,
-        excludedFolders: [...this.settings.excludedFolders],
-        ignoredTitles: [...this.settings.ignoredTitles],
-      },
-      duplicateTitles,
+      settings: cloneSettings(this.settings),
+      duplicateTitles: duplicateTitlesOf(entries),
     };
   }
 

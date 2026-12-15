@@ -246,6 +246,17 @@ describe('prepareTitleIndex', () => {
     expect(match('机器学习abc', ['机器学习'])).toHaveLength(0);
   });
 
+  it('handles astral neighbours around spaceless titles (T-11)', () => {
+    // Emoji (astral symbol, not a letter): does not invalidate.
+    expect(match('😀机器学习', ['机器学习'])).toHaveLength(1);
+    expect(match('机器学习😀', ['机器学习'])).toHaveLength(1);
+    // U+10000 is an astral LETTER: glued spaced-script letter invalidates.
+    expect(match('\u{10000}机器学习', ['机器学习'])).toHaveLength(0);
+    expect(match('机器学习\u{10000}', ['机器学习'])).toHaveLength(0);
+    // Lone low surrogate at index 0: step-back must not read before start.
+    expect(match('\uDC00机器学习', ['机器学习'])).toHaveLength(1);
+  });
+
   it('measures minimum length on the original term, not the folded form', () => {
     // ß folds to "ss" (length 2) but is ONE character: min 2 must block it.
     const matches = match('die Strasse ist lang', ['ß'], {
@@ -264,6 +275,11 @@ describe('prepareTitleIndex', () => {
     const prepared = prepareTitleIndex(terms, { ignoreAccents: true });
     const viaPrepared = findTitleMatches(body, prepared, SETTINGS_BASE);
     expect(viaPrepared).toEqual(raw);
+    // Reuse is stateless (T-18): global patterns carry no lastIndex
+    // leakage between notes of a vault run, even interleaved.
+    expect(findTitleMatches(body, prepared, SETTINGS_BASE)).toEqual(raw);
+    findTitleMatches('an unrelated body', prepared, SETTINGS_BASE);
+    expect(findTitleMatches(body, prepared, SETTINGS_BASE)).toEqual(raw);
   });
 
   it('drops terms whose canonical title would break wikilink syntax (S-01)', () => {

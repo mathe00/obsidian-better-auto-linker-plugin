@@ -9,11 +9,13 @@ import {
   captureSnapshotContent,
   createSnapshotCollector,
   discardSnapshotContent,
+  duplicateTitlesOf,
   isAutoLinkOptOutValue,
   processNoteContent,
   type NoteIndexEntry,
 } from './auto-linker';
 import { createDefaultSettings } from '../types';
+import { prepareTitleIndex } from './matcher';
 
 const INDEX: NoteIndexEntry[] = [
   { title: 'Machine Learning', path: 'AI/Machine Learning.md' },
@@ -438,6 +440,199 @@ describe('processNoteContent', () => {
     expect(isAutoLinkOptOutValue('on')).toBe(false);
     expect(isAutoLinkOptOutValue(undefined)).toBe(false);
     expect(isAutoLinkOptOutValue(0)).toBe(false);
+  });
+
+  it('re-capturing a path replaces content without double-counting (T-17)', () => {
+    const collector = createSnapshotCollector();
+    captureSnapshotContent(collector, 'A.md', 'hello');
+    captureSnapshotContent(collector, 'A.md', 'hello');
+    expect(collector.bytes).toBe(10);
+    expect(collector.contents.size).toBe(1);
+    captureSnapshotContent(collector, 'A.md', 'hi');
+    expect(collector.contents.get('A.md')).toBe('hi');
+    expect(collector.bytes).toBe(4);
+    discardSnapshotContent(collector, 'A.md');
+    expect(collector.bytes).toBe(0);
+    expect(collector.contents.size).toBe(0);
+  });
+
+  it('keeps the snapshot collector consistent under seeded sequences (ST-1)', () => {
+    // Deterministic PRNG (mulberry32, fixed seed): 300 capture/discard ops
+    // checked against a trivial Map model after EVERY step. The cap path
+    // is covered by the dedicated its above; this pins the state machine.
+    let seed = 0x5eed;
+    const next = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const collector = createSnapshotCollector();
+    const model = new Map<string, string>();
+    const paths = ['A.md', 'B.md', 'C.md'];
+    for (let step = 0; step < 300; step += 1) {
+      const path = paths[Math.floor(next() * paths.length)] ?? 'A.md';
+      if (next() < 0.3) {
+        discardSnapshotContent(collector, path);
+        model.delete(path);
+      } else {
+        const content = 'x'.repeat(Math.floor(next() * 40));
+        captureSnapshotContent(collector, path, content);
+        model.set(path, content);
+      }
+      expect(collector.contents).toEqual(model);
+      expect(collector.bytes).toBe(
+        [...model.values()].reduce((sum, v) => sum + v.length * 2, 0)
+      );
+      expect(collector.truncated).toBe(false);
+    }
+  });
+
+  it('pins duplicate-basename fallbacks (T-09)', () => {
+    const duplicates: NoteIndexEntry[] = [
+      { title: 'Index', path: 'A/Index.md' },
+      { title: 'Index', path: 'B/Index.md' },
+    ];
+    const markdown = {
+      ...createDefaultSettings(),
+      linkType: 'markdown' as const,
+    };
+    // Source in a third folder: first-in-group (path order) wins.
+    const foreign = processNoteContent({
+      content: 'see the Index page',
+      entries: duplicates,
+      settings: markdown,
+      sourcePath: 'C/Note.md',
+    });
+    expect(foreign.content).toBe('see the [Index](A/Index.md) page');
+    // Source in the vault root: the root copy is the same-folder match.
+    const rooted = processNoteContent({
+      content: 'see the Index page',
+      entries: [
+        { title: 'Index', path: 'Index.md' },
+        { title: 'Index', path: 'A/Index.md' },
+      ],
+      settings: markdown,
+      sourcePath: 'Note.md',
+    });
+    expect(rooted.content).toBe('see the [Index](Index.md) page');
+  });
+
+  it('falls back to the entry path when the markdown resolver returns undefined (T-10)', () => {
+    const result = processNoteContent({
+      content: 'Talk about Project X today.',
+      entries: INDEX,
+      settings: { ...createDefaultSettings(), linkType: 'markdown' },
+      markdownTargetFor: () => undefined,
+    });
+    expect(result.content).toBe(
+      'Talk about [Project X](Work/Project%20X.md) today.'
+    );
+    expect(result.details[0]?.targetPath).toBe('Work/Project X.md');
+  });
+
+  it('characterizes orphan prepared-index titles with no entry (T-12)', () => {
+    // A caller-supplied prepared index can name a title no entry owns:
+    // markdown falls back to the bare title, wikilinks emit [[Ghost]].
+    const preparedIndex = prepareTitleIndex(
+      [{ term: 'Ghost', title: 'Ghost' }],
+      { ignoreAccents: true }
+    );
+    const markdown = processNoteContent({
+      content: 'the Ghost here',
+      entries: [],
+      preparedIndex,
+      settings: { ...createDefaultSettings(), linkType: 'markdown' },
+    });
+    expect(markdown.content).toBe('the [Ghost](Ghost) here');
+    expect(markdown.details[0]?.targetPath).toBeUndefined();
+    const wikilink = processNoteContent({
+      content: 'the Ghost here',
+      entries: [],
+      preparedIndex,
+      settings: createDefaultSettings(),
+    });
+    expect(wikilink.content).toBe('the [[Ghost]] here');
+  });
+
+  it('detects tables on non-final lines too (T-14)', () => {
+    const result = processNoteContent({
+      content: '| project x |\nplain second line',
+      entries: INDEX,
+      settings: createDefaultSettings(),
+    });
+    expect(result.content).toBe(
+      '| [[Project X\\|project x]] |\nplain second line'
+    );
+    expect(result.details[0]?.inTable).toBe(true);
+  });
+
+  it('drops whitespace-only alias terms (T-16)', () => {
+    const result = processNoteContent({
+      content: 'the coffee is quiet',
+      entries: [
+        {
+          title: 'Café',
+          path: 'Places/Café.md',
+          aliases: ['  ', ' Coffee '],
+          frontmatterTitle: '  ',
+        },
+      ],
+      settings: createDefaultSettings(),
+    });
+    expect(result.content).toBe('the [[Café|coffee]] is quiet');
+  });
+
+  it('pins opt-out parser decision edges (T-13, ST-2)', () => {
+    // Unterminated quote: tolerated as "off" (gate decision: pin as-is).
+    const unterminated = run('---\nbetter-auto-linker: "off\n---\nProject X.');
+    expect(unterminated.optedOut).toBe(true);
+    const bareFalse = run('---\nbetter-auto-linker: false\n---\nProject X.');
+    expect(bareFalse.optedOut).toBe(true);
+    expect(bareFalse.changed).toBe(false);
+    const upper = run('---\nbetter-auto-linker: OFF\n---\nProject X.');
+    expect(upper.optedOut).toBe(true);
+    // Blank line inside another key's block scalar: the opt-out-looking
+    // line is block CONTENT, not a key.
+    const inBlock = run(
+      '---\ndescription: |\n  text\n\n  better-auto-linker: off\n---\nProject X.'
+    );
+    expect(inBlock.optedOut).toBe(false);
+    // Dedented opt-out key right after another key's block scalar: the
+    // block decides null (not our key) and scanning continues to the key.
+    const afterBlock = run(
+      '---\ndescription: |\n  hello\nbetter-auto-linker: off\n---\nProject X.'
+    );
+    expect(afterBlock.optedOut).toBe(true);
+    // Folded scalar value unfolds to "off".
+    const folded = run('---\nbetter-auto-linker: >\n  off\n---\nProject X.');
+    expect(folded.optedOut).toBe(true);
+    // Block scalar whose full text is "off # comment" is not "off".
+    const commentedBlock = run(
+      '---\nbetter-auto-linker: |\n  off # comment\n---\nProject X.'
+    );
+    expect(commentedBlock.optedOut).toBe(false);
+    // Duplicate keys: the pure parser returns on the FIRST key (the host
+    // union in main.ts covers YAML last-wins; this pins the parser seam).
+    const duplicate = run(
+      '---\nbetter-auto-linker: on\nbetter-auto-linker: off\n---\nProject X.'
+    );
+    expect(duplicate.optedOut).toBe(false);
+  });
+
+  it('lists duplicate titles in first-appearance order (EX-2)', () => {
+    expect(
+      duplicateTitlesOf([
+        { title: 'Index', path: 'A/Index.md' },
+        { title: 'Solo', path: 'Solo.md' },
+        { title: 'Index', path: 'B/Index.md' },
+        { title: 'Pair', path: 'X/Pair.md' },
+        { title: 'Index', path: 'C/Index.md' },
+        { title: 'Pair', path: 'Y/Pair.md' },
+      ])
+    ).toEqual(['Index', 'Pair']);
+    expect(duplicateTitlesOf([])).toEqual([]);
+    expect(duplicateTitlesOf([{ title: 'Solo', path: 'Solo.md' }])).toEqual([]);
   });
 
   it('skips heading lines when skipHeadings is on', () => {

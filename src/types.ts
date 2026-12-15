@@ -238,6 +238,23 @@ export function createExcludedFolderPredicate(
   };
 }
 
+/**
+ * Copy of a settings object for a run bundle: scalar fields by value,
+ * the two list fields sliced, so later mutation of the live settings
+ * (or of a bundle copy) can never alias the other side. Used by the
+ * plugin entry when it freezes settings at run start (untangle U-06:
+ * a future third list field must be added here or it would alias).
+ */
+export function cloneSettings(
+  settings: AutoLinkerSettings
+): AutoLinkerSettings {
+  return {
+    ...settings,
+    excludedFolders: [...settings.excludedFolders],
+    ignoredTitles: [...settings.ignoredTitles],
+  };
+}
+
 /** Factory returning fresh defaults so callers never share mutable state. */
 export function createDefaultSettings(): AutoLinkerSettings {
   return {

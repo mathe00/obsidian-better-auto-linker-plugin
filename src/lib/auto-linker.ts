@@ -24,6 +24,23 @@ export interface NoteIndexEntry {
   readonly frontmatterTitle?: string | undefined;
 }
 
+/**
+ * Titles owned by more than one entry, in first-appearance order.
+ * Pure (test audit EX-2): command previews report these so users know
+ * bare-title links are disambiguated by folder, never silently guessed.
+ */
+export function duplicateTitlesOf(
+  entries: readonly NoteIndexEntry[]
+): string[] {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    counts.set(entry.title, (counts.get(entry.title) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .filter(([, count]) => count > 1)
+    .map(([title]) => title);
+}
+
 /** Arguments of {@link processNoteContent}. */
 export interface ProcessNoteArgs {
   /** Full raw content of the note (frontmatter included). */
@@ -104,7 +121,13 @@ export function createSnapshotCollector(): SnapshotCollector {
   return { contents: new Map<string, string>(), bytes: 0, truncated: false };
 }
 
-/** Stores one pre-run content in the collector, honoring the size cap. */
+/**
+ * Stores one pre-run content in the collector, honoring the size cap.
+ * Re-capturing a path REPLACES its previous content (gate decision
+ * T-17): the byte total always equals the sum over current contents,
+ * computed atomically — if the replacement would exceed the cap the
+ * collector latches truncated and keeps the previous entry untouched.
+ */
 export function captureSnapshotContent(
   collector: SnapshotCollector,
   path: string,
@@ -113,13 +136,15 @@ export function captureSnapshotContent(
   if (collector.truncated) {
     return;
   }
-  const nextBytes = collector.bytes + content.length * 2;
+  const previous = collector.contents.get(path);
+  const previousBytes = previous === undefined ? 0 : previous.length * 2;
+  const nextBytes = collector.bytes - previousBytes + content.length * 2;
   if (nextBytes > SNAPSHOT_MAX_BYTES) {
     collector.truncated = true;
     return;
   }
-  collector.bytes = nextBytes;
   collector.contents.set(path, content);
+  collector.bytes = nextBytes;
 }
 
 /** Removes a captured entry (e.g. its write failed after capture). */
