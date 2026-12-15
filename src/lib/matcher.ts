@@ -504,8 +504,13 @@ export function prepareTitleIndex(
       // both A/Index and B/Index links, or learned-vs-section across
       // copies) is ambiguous even though the title matches - drop
       // the earlier pattern too, so neither copy silently wins.
+      // Fold-equal titles count as the same basename here (judge R2
+      // R2A-02): copies whose names differ only by case (Index vs
+      // index) are still duplicate-basename copies to the owner
+      // identity invariant, even though exact title strings differ.
       const ownerConflict =
-        claimed.title === title &&
+        claimed.pattern.titleKey ===
+          foldLayerText(termKey(title, options.ignoreAccents)) &&
         claimed.ownerPath !== undefined &&
         ownerPath !== undefined &&
         claimed.ownerPath !== ownerPath;

@@ -169,7 +169,7 @@ TypeScript 7 (native compiler) with oxlint in type-aware mode (tsgolint), Pretti
 ```bash
 bun install        # install dependencies
 bun run dev        # watch mode (rebuilds main.js)
-bun run test       # unit tests (226 tests, pure string logic)
+bun run test       # unit tests (pure string logic)
 bun run check      # typecheck + lint + format + tests + demo vault + production build
 ```
 

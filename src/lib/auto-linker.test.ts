@@ -407,6 +407,24 @@ describe('processNoteContent', () => {
     const mdMs = performance.now() - startMd;
     expect(mdMs).toBeLessThan(2500);
     expect(mdResult.content).toContain('[[Café|cafe]]');
+    // Many SUCCESSFUL opens per line (judge R2 R2A-04): per-open
+    // end-of-line lookahead must stay cached, not rescan per open.
+    const startManyWiki = performance.now();
+    const manyWiki = processNoteContent({
+      content: '[[x]] '.repeat(20_000) + 'cafe here',
+      entries: INDEX,
+      settings,
+    });
+    expect(performance.now() - startManyWiki).toBeLessThan(2500);
+    expect(manyWiki.content).toContain('[[Café|cafe]]');
+    const startManyMd = performance.now();
+    const manyMd = processNoteContent({
+      content: '[a](b) '.repeat(6_000) + 'cafe here',
+      entries: INDEX,
+      settings,
+    });
+    expect(performance.now() - startManyMd).toBeLessThan(2500);
+    expect(manyMd.content).toContain('[[Café|cafe]]');
   });
 
   it('covers linear-scan edge branches for existing links (coverage)', () => {
@@ -473,6 +491,33 @@ describe('processNoteContent', () => {
     expect(badQuote.content).toBe(
       '[see](Places/Café.md "unterminated) [[Café|cafe]]'
     );
+  });
+
+  it('drops learned surfaces taught by case-variant copies (judge R2 R2A-02)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Index', path: 'A/Index.md', learnedAliases: ['brew'] },
+      { title: 'index', path: 'b/index.md', learnedAliases: ['brew'] },
+    ];
+    const result = processNoteContent({
+      content: 'brew here',
+      entries,
+      settings: createDefaultSettings(),
+      sourcePath: 'b/Note.md',
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('counts a valid link after a broken angle destination (judge R2 R2A-03)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    const result = processNoteContent({
+      content: '[x](<broken [y](Places/Café.md)\nthe cafe again',
+      entries: INDEX,
+      settings,
+    });
+    expect(result.changed).toBe(false);
   });
 
   it('counts an existing section link as the first occurrence (S1)', () => {

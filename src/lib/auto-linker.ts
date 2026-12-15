@@ -482,6 +482,12 @@ function existingLinkedEntryPaths(
   // to end-of-line because no later open on that line can close
   // either (the first ']]' / '](' search already covered the line).
   let cursor = 0;
+  // Line-end lookahead cached per line (judge R2 R2A-04): a fresh
+  // indexOf('\n') per open rescans to end-of-line for every
+  // successful open on a long line - quadratic in line length.
+  // The cursor only moves forward, so the cached end stays valid
+  // until an open lands past it.
+  let wikilinkLineEnd = -1;
   while (cursor < body.length) {
     const open = body.indexOf('[[', cursor);
     if (open === -1) {
@@ -491,8 +497,11 @@ function existingLinkedEntryPaths(
       cursor = open + 2;
       continue;
     }
-    const newlineAt = body.indexOf('\n', open + 2);
-    const lineEnd = newlineAt === -1 ? body.length : newlineAt;
+    if (open > wikilinkLineEnd) {
+      const newlineAt = body.indexOf('\n', open + 2);
+      wikilinkLineEnd = newlineAt === -1 ? body.length : newlineAt;
+    }
+    const lineEnd = wikilinkLineEnd;
     let close = -1;
     for (let at = open + 2; at + 1 < lineEnd; at += 1) {
       if (body[at] === ']' && body[at + 1] === ']') {
@@ -508,6 +517,12 @@ function existingLinkedEntryPaths(
     cursor = close + 2;
   }
   let markdownCursor = 0;
+  let markdownLineEnd = -1;
+  // Once an angle destination proves no '>' exists before line end,
+  // later '<' attempts on the same line fail immediately (memoized
+  // dead-until) instead of rescanning - while NON-angle destinations
+  // later on the line still parse (judge R2 R2A-03/R2A-04).
+  let angleDeadUntil = -1;
   while (markdownCursor < body.length) {
     const openBracket = body.indexOf('[', markdownCursor);
     if (openBracket === -1) {
@@ -517,8 +532,11 @@ function existingLinkedEntryPaths(
       markdownCursor = openBracket + 1;
       continue;
     }
-    const newlineAt = body.indexOf('\n', openBracket + 1);
-    const lineEnd = newlineAt === -1 ? body.length : newlineAt;
+    if (openBracket > markdownLineEnd) {
+      const newlineAt = body.indexOf('\n', openBracket + 1);
+      markdownLineEnd = newlineAt === -1 ? body.length : newlineAt;
+    }
+    const lineEnd = markdownLineEnd;
     let labelClose = -1;
     for (let at = openBracket + 1; at + 1 < lineEnd; at += 1) {
       if (body[at] === ']' && body[at + 1] === '(') {
@@ -533,15 +551,19 @@ function existingLinkedEntryPaths(
     let at = labelClose + 2;
     let rawTarget: string | undefined;
     let destHitLineEnd = false;
-    if (body[at] === '<') {
+    if (body[at] === '<' && at >= angleDeadUntil) {
       const gt = body.indexOf('>', at + 1);
       if (gt !== -1 && gt < lineEnd) {
         rawTarget = body.slice(at + 1, gt);
         at = gt + 1;
       } else {
-        destHitLineEnd = true;
+        // No '>' before line end: every later angle attempt on this
+        // line fails the same way - memoize instead of rescanning,
+        // and fall through to the labelClose+2 retry below so a
+        // later VALID link on this line still counts (R2A-03).
+        angleDeadUntil = lineEnd;
       }
-    } else {
+    } else if (body[at] !== '<') {
       const destStart = at;
       while (
         at < lineEnd &&
