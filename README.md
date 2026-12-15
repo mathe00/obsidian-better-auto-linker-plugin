@@ -28,6 +28,7 @@
 - [Features](#features)
 - [Timeline of this project](#timeline-of-this-project)
 - [Compared to previous versions](#compared-to-previous-versions)
+- [Compared to other Obsidian plugins](#compared-to-other-obsidian-plugins)
 - [Screenshots](#screenshots)
 - [Installation](#installation)
 - [Usage](#usage)
@@ -84,6 +85,23 @@ The Python Bridge remains fantastic for heavy automation — check it out! But f
 | Redundant alias pipes (`[[X\|X]]`) | ❌ produced them | ❌ produced them | ✅ collapsed |
 | Vault-wide processing | ❌ | ❌ active note only | ✅ with preview |
 | Mobile support | ⚠️ | ❌ desktop bridge | ✅ |
+
+## 🆚 Compared to other Obsidian plugins
+
+The Obsidian ecosystem has several excellent auto-linkers — they mostly optimize for a different moment than this plugin does. Snapshot from December 2026, based on public READMEs and source code (check each repo for the latest state):
+
+| Plugin | Model | Aliases | Review before writing | Undo / revert | Accent-insensitive |
+| --- | --- | --- | --- | --- | --- |
+| **Better Auto Linker (this plugin)** | Batch by command (note / vault) | ✅ frontmatter + `title` | ✅ preview per title & per note | ✅ undo last run (snapshot) | ✅ index-map folding (ß/œ/curly/NBSP) |
+| [Automatic Linker](https://github.com/kdnk/obsidian-automatic-linker) | On-save, selection & vault formatting | ✅ | — (formats on save) | — | not documented (CJK-focused instead) |
+| [Auto Linker (MrDanRave)](https://github.com/MrDanRave/auto-linker) | Suggest-only, scored (IDF + PageRank + optional embeddings) | ✅ learned from your links | ✅ accept/reject with memory | n/a — never writes alone | — (semantic instead) |
+| [Autolink (NellowTCS)](https://github.com/NellowTCS/Obsidian-AutoLink) | Live typing (4 modes) | ✅ | ✅ popup suggestions | ✅ custom undo stack | ✅ (in case-insensitive mode) |
+| [Inline Link Suggestions](https://github.com/laughedelic/obsidian-inline-link-suggestions) | Editor underlines, click to link | ✅ + frontmatter `title` | ✅ hover accept/ignore | editor undo | — |
+| [Link Plus](https://github.com/jabaho9523/obsidian-link-plus) | Vault dashboard scan | ✅ + alias-manager UI | ✅ dashboard per mention | — | — |
+| [Vault Linker](https://github.com/arshad115/vault-linker) (+ CLI) | CLI-grade batch (desktop plugin) | ✅ YAML | ✅ `--dry-run` / `--audit` | ✅ `--unlink` / `--backup` | — |
+| [Live Anchoring](https://github.com/ArthurSrz/live-anchoring) | Pause-typing auto-write | — | — (automatic) | single editor transaction | — |
+
+**Where this plugin deliberately differs:** deterministic batch conversion you trigger yourself — preview first, atomic writes, one-command undo — with accent/typographic folding that stays byte-exact on decomposed (NFD) and astral text, plus full mobile support. **Where competitors are stronger:** automation while typing or on save ([Automatic Linker](https://github.com/kdnk/obsidian-automatic-linker), [Autolink](https://github.com/NellowTCS/Obsidian-AutoLink), the writing [hyrness fork](https://github.com/hyrness/obsidian-auto-linker)), semantic scoring instead of literal titles ([MrDanRave](https://github.com/MrDanRave/auto-linker)), a visual alias manager ([Link Plus](https://github.com/jabaho9523/obsidian-link-plus)), and CLI audit/unlink tooling ([Vault Linker](https://github.com/arshad115/vault-linker)). Pick by workflow: type-and-forget vs. batch-and-review.
 
 ## 🖼️ Screenshots
 
