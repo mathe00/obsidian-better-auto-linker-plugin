@@ -9,7 +9,7 @@
  */
 
 import { escapeRegExp, stripAccentsWithMap, type NormalizedText } from './text';
-import { computeProtectedRanges, rangesIntersect } from './protected-ranges';
+import { computeProtectedRanges } from './protected-ranges';
 import type { LinkType } from '../types';
 
 /** A confirmed title occurrence, positioned in the ORIGINAL text. */
@@ -375,14 +375,45 @@ export function findTitleMatches(
     return [];
   }
 
-  // Structural protection: compute once over the original body.
+  // Structural protection: compute once over the original body, merge the
+  // (possibly overlapping) ranges sorted, then sweep candidates in start
+  // order with a moving pointer - O(C log C + R log R) instead of the
+  // O(C x R) filter (security audit S-02: dense mention + code-span notes
+  // made the product term dominate vault scans).
   const protectedRanges = computeProtectedRanges(body, {
     skipHeadings: options.skipHeadings,
   });
-  const usable = candidates.filter(
-    (candidate) =>
-      !protectedRanges.some((range) => rangesIntersect(candidate, range))
-  );
+  protectedRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+  const mergedRanges: Array<{ start: number; end: number }> = [];
+  for (const range of protectedRanges) {
+    const last = mergedRanges[mergedRanges.length - 1];
+    if (last !== undefined && range.start <= last.end) {
+      if (range.end > last.end) {
+        mergedRanges[mergedRanges.length - 1] = {
+          start: last.start,
+          end: range.end,
+        };
+      }
+    } else {
+      mergedRanges.push({ start: range.start, end: range.end });
+    }
+  }
+  candidates.sort((a, b) => a.start - b.start || a.end - b.end);
+  const usable: TitleMatch[] = [];
+  let rangeIndex = 0;
+  for (const candidate of candidates) {
+    while (
+      rangeIndex < mergedRanges.length &&
+      (mergedRanges[rangeIndex]?.end ?? 0) <= candidate.start
+    ) {
+      rangeIndex += 1;
+    }
+    const range = mergedRanges[rangeIndex];
+    const intersects = range !== undefined && range.start < candidate.end;
+    if (!intersects) {
+      usable.push(candidate);
+    }
+  }
 
   // Overlap resolution: earliest start wins, longer match breaks ties.
   usable.sort((a, b) => {

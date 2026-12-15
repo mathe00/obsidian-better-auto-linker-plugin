@@ -73,6 +73,18 @@ describe('findTitleMatches', () => {
     expect(matches).toHaveLength(0);
   });
 
+  it('filters dense candidates against dense protected ranges (S-02)', () => {
+    // 4000 prose mentions interleaved with 4000 code spans: the old
+    // O(candidates x ranges) filter slowed linearly worse than linearly;
+    // the sort+merge sweep keeps this at milliseconds. The correctness
+    // assertion (exactly the prose mentions) is the real test.
+    const body = 'Café `code` '.repeat(4000);
+    const started = performance.now();
+    const matches = match(body, ['Café']);
+    expect(matches).toHaveLength(4000);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
   it('matches with exact accents when ignoreAccents is false', () => {
     // Positive accent-sensitive match: exercises the identity search layer
     // (toOriginalEndExclusive) that the negative case above never reaches.

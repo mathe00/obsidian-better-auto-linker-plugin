@@ -147,14 +147,49 @@ function wikilinkRanges(text: string): TextRange[] {
   return ranges;
 }
 
-/** Markdown links and images: `[label](target)` / `![alt](target)`. */
+/**
+ * Markdown links and images: `[label](target)` / `![alt](target)`.
+ * Cursor-driven linear scan (security audit S-02): the equivalent regex
+ * re-scans to end-of-line for every unmatched `[`, which is quadratic on
+ * inputs like `[`×N. Equivalence argument: a label ends at the FIRST `]`
+ * (the pattern forbids `]` inside), so when the outer attempt fails at
+ * that `]`, every `[` between the opener and it fails at the same `]` —
+ * resuming after it cannot skip a match.
+ */
 function markdownLinkRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
-  for (const match of text.matchAll(/\[[^\]\n]*\]\([^)\n]*\)/gu)) {
-    ranges.push({
-      start: match.index,
-      end: match.index + match[0].length,
-    });
+  let cursor = 0;
+  while (cursor < text.length) {
+    const open = text.indexOf('[', cursor);
+    if (open === -1) {
+      break;
+    }
+    let labelEnd = open + 1;
+    while (
+      labelEnd < text.length &&
+      text.charAt(labelEnd) !== ']' &&
+      text.charAt(labelEnd) !== '\n'
+    ) {
+      labelEnd += 1;
+    }
+    if (text.charAt(labelEnd) !== ']' || text.charAt(labelEnd + 1) !== '(') {
+      cursor = labelEnd + 1;
+      continue;
+    }
+    let targetEnd = labelEnd + 2;
+    while (
+      targetEnd < text.length &&
+      text.charAt(targetEnd) !== ')' &&
+      text.charAt(targetEnd) !== '\n'
+    ) {
+      targetEnd += 1;
+    }
+    if (text.charAt(targetEnd) !== ')') {
+      cursor = labelEnd + 1;
+      continue;
+    }
+    ranges.push({ start: open, end: targetEnd + 1 });
+    cursor = targetEnd + 1;
   }
   return ranges;
 }
@@ -252,23 +287,26 @@ function bareUrlRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
   const urlPattern = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>[\]{}|"']+/giu;
   for (const match of text.matchAll(urlPattern)) {
-    let token = match[0];
-    const countChar = (value: string, char: string): number => {
-      let count = 0;
-      for (const candidate of value) {
-        if (candidate === char) {
-          count += 1;
-        }
+    const token = match[0];
+    // Count parens ONCE, then trim by index arithmetic (security audit
+    // S-02): recounting + re-slicing per trimmed paren is O(n^2) on
+    // inputs like `http://x/` + `)`*N. Trimming only removes trailing
+    // `)`, so decrementing the close count tracks the recount exactly.
+    let opens = 0;
+    let closes = 0;
+    for (const candidate of token) {
+      if (candidate === '(') {
+        opens += 1;
+      } else if (candidate === ')') {
+        closes += 1;
       }
-      return count;
-    };
-    while (
-      token.endsWith(')') &&
-      countChar(token, ')') > countChar(token, '(')
-    ) {
-      token = token.slice(0, -1);
     }
-    ranges.push({ start: match.index, end: match.index + token.length });
+    let end = token.length;
+    while (end > 0 && token.charAt(end - 1) === ')' && closes > opens) {
+      closes -= 1;
+      end -= 1;
+    }
+    ranges.push({ start: match.index, end: match.index + end });
   }
   return ranges;
 }
@@ -345,23 +383,67 @@ function hashtagRanges(text: string): TextRange[] {
 /**
  * Reference-style links (`[text][ref]`, `[text][]`), footnote references
  * (`[^id]`) and link reference definitions (`[ref]: destination` lines).
+ * The bracketed forms use a cursor-driven linear scan (security audit
+ * S-02 — same rescan pathology as markdown links; a label ends at the
+ * first `]`, so a failed attempt can resume after it). The anchored
+ * definition pattern stays a regex: its `^` anchor makes failed attempts
+ * fail in O(1) per line, keeping it linear.
  */
 function referenceLinkRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
-  const patterns = [
-    /\[[^\]\n]+\]\[[^\]\n]*\]/gu,
-    /\[\^[^\]\n]+\]/gu,
-    // Link reference definitions only: footnote definitions (`[^id]: …`)
-    // carry ordinary prose after the marker and must stay linkable.
-    /^[ \t]{0,3}\[(?!\^)[^\]\n]+\]:[^\n]*/gmu,
-  ];
-  for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern)) {
-      ranges.push({
-        start: match.index,
-        end: match.index + match[0].length,
-      });
+  let cursor = 0;
+  while (cursor < text.length) {
+    const open = text.indexOf('[', cursor);
+    if (open === -1) {
+      break;
     }
+    const isFootnote = text.charAt(open + 1) === '^';
+    const labelStart = open + (isFootnote ? 2 : 1);
+    let labelEnd = labelStart;
+    while (
+      labelEnd < text.length &&
+      text.charAt(labelEnd) !== ']' &&
+      text.charAt(labelEnd) !== '\n'
+    ) {
+      labelEnd += 1;
+    }
+    // Both bracketed patterns require at least one label character.
+    if (text.charAt(labelEnd) !== ']' || labelEnd === labelStart) {
+      cursor = labelEnd + 1;
+      continue;
+    }
+    if (isFootnote) {
+      ranges.push({ start: open, end: labelEnd + 1 });
+      cursor = labelEnd + 1;
+      continue;
+    }
+    if (text.charAt(labelEnd + 1) !== '[') {
+      cursor = labelEnd + 1;
+      continue;
+    }
+    let refEnd = labelEnd + 2;
+    while (
+      refEnd < text.length &&
+      text.charAt(refEnd) !== ']' &&
+      text.charAt(refEnd) !== '\n'
+    ) {
+      refEnd += 1;
+    }
+    if (text.charAt(refEnd) !== ']') {
+      cursor = labelEnd + 1;
+      continue;
+    }
+    ranges.push({ start: open, end: refEnd + 1 });
+    cursor = refEnd + 1;
+  }
+  // Link reference definitions only: footnote definitions (`[^id]: …`)
+  // carry ordinary prose after the marker and must stay linkable.
+  const definitionPattern = /^[ \t]{0,3}\[(?!\^)[^\]\n]+\]:[^\n]*/gmu;
+  for (const match of text.matchAll(definitionPattern)) {
+    ranges.push({
+      start: match.index,
+      end: match.index + match[0].length,
+    });
   }
   return ranges;
 }

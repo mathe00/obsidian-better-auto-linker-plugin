@@ -234,6 +234,55 @@ describe('computeProtectedRanges', () => {
     const prose = 'some paragraph\n    Project X continues here';
     expect(isProtected(prose, prose.indexOf('Project X'))).toBe(false);
   });
+
+  it('matches markdown links with nested brackets via the cursor scan (S-02)', () => {
+    const nested = '[[a](b) and Café';
+    expect(isProtected(nested, nested.indexOf('a]'))).toBe(true);
+    const inner = '[a [b](c) and Café';
+    expect(isProtected(inner, inner.indexOf('[b]'))).toBe(true);
+    const noTarget = '[a](unclosed Café';
+    expect(isProtected(noTarget, noTarget.indexOf('Café'))).toBe(false);
+    const notALink = '[a] plain Café';
+    expect(isProtected(notALink, notALink.indexOf('Café'))).toBe(false);
+  });
+
+  it('matches reference links and footnotes via the cursor scan (S-02)', () => {
+    const ref = '[text][ref] and Café';
+    expect(isProtected(ref, ref.indexOf('text'))).toBe(true);
+    const foot = '[^id] and Café';
+    expect(isProtected(foot, foot.indexOf('id'))).toBe(true);
+    expect(isProtected(foot, foot.indexOf('Café'))).toBe(false);
+    // Footnote DEFINITIONS carry prose: only the marker is protected.
+    const footDef = '[^id]: Café prose here';
+    expect(isProtected(footDef, footDef.indexOf('Café'))).toBe(false);
+  });
+
+  it('trims only the unbalanced trailing parens of bare URLs (S-02)', () => {
+    const text = '(see https://example.com/a(b)) rest';
+    expect(isProtected(text, text.indexOf('a(b'))).toBe(true);
+    expect(isProtected(text, text.lastIndexOf(')'))).toBe(false);
+  });
+
+  it('scans pathological bracket runs in linear time (S-02)', () => {
+    // The regex scanners this replaced needed ~18s at 200k chars; the
+    // cursor scans finish in milliseconds. Generous bound on purpose:
+    // this guards the complexity class, not the constant.
+    const started = performance.now();
+    // The run is one unterminated wikilink opener, protected to EOF.
+    expect(computeProtectedRanges('['.repeat(200_000))).toEqual([
+      { start: 0, end: 200_000 },
+    ]);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it('trims pathological URL paren runs in linear time (S-02)', () => {
+    const text = 'http://x/' + ')'.repeat(100_000);
+    const started = performance.now();
+    const ranges = computeProtectedRanges(text);
+    expect(performance.now() - started).toBeLessThan(2000);
+    // Every paren is unbalanced and trimmed: only the URL stem remains.
+    expect(ranges).toContainEqual({ start: 0, end: 9 });
+  });
 });
 
 describe('rangesIntersect', () => {
