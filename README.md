@@ -33,6 +33,7 @@
 - [Installation](#installation)
 - [Usage](#usage)
 - [Development](#development)
+- [Known limitations](#known-limitations)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
@@ -49,6 +50,8 @@ Better Auto Linker converts mentions you already typed into links you meant to c
 | --- | --- |
 | 🔗 Three link styles | `[[Title\|matched text]]` (alias wikilink), `[[Title]]` (simple), or `[matched text](path.md)` (markdown) |
 | 🏷️ Aliases & frontmatter titles | Frontmatter `aliases:` and the `title` property match too; exact titles always beat another note's alias |
+| 🎓 Learned aliases | Display texts already used in links elsewhere (`[[Café\|coffeehouse]]`) teach plain mentions, harvested fresh per run (never persisted) — and a **Propose learned aliases…** command can author them into frontmatter, per item confirmed |
+| #️⃣ Section links | A unique heading name mentioned in plain text links to `[[Note#Heading\|name]]` (off by default; headings shared by several notes are never guessed) |
 | 🔡 Case & accent insensitive | `cafe` links to *Café*, `Strasse` to *Straße*, `l'amour` to *L'amour* — including curly apostrophes and non-breaking spaces from copy-pasted text |
 | 🛡️ Protected zones | YAML frontmatter, fenced & inline code, existing links/embeds, `$$math$$`/`$math$`, HTML tags and comments, `%%comments%%`, hashtags, bare URLs and file paths are never touched |
 | 👀 Preview before applying | Per-title checkboxes for one note, per-note checkboxes for the vault — untick anything, then apply |
@@ -131,6 +134,7 @@ Open the command palette (`Ctrl/Cmd+P`):
 - **Auto-link active note** — previews the mentions found in the current note (one checkbox per target title), then links the selected ones and reports how many links were created.
 - **Auto-link entire vault…** — dry-scans every eligible note, previews the notes that would change (one checkbox per note), then rewrites the selected ones with a cancellable progress notice.
 - **Undo last auto-link run** — restores the notes changed by the last applying run to their exact pre-run content (session-scoped snapshot, size-capped: oversized runs warn that the undo snapshot is incomplete; the vault preview tells you the run is undoable before you apply).
+- **Propose learned aliases…** — lists display texts already used in links that are not authored aliases yet; untick anything you do not want saved, then apply to append the selected ones to each note's frontmatter `aliases`.
 
 A single note can opt out entirely by carrying this frontmatter:
 
@@ -147,6 +151,8 @@ better-auto-linker: off
 | Link Type | Wikilink (with alias) | Output syntax: alias wikilink / simple wikilink / markdown link |
 | Preserve Original Case | On | Keeps casing as typed (`[[Title\|oRiginal]]`); ignored by simple wikilinks |
 | Include Aliases and Frontmatter Titles | On | Frontmatter `aliases:` and `title` property also match, linking to the canonical note |
+| Learned Aliases from Existing Links | On | Display texts already used in links elsewhere also match (learned per run, never stored); preview facts count learned matches |
+| Section Links from Heading Names | Off | Unique heading names also link to `[[Note#Heading\|name]]`; headings existing in several notes are never linked |
 | Minimum Title Length | 2 | Shortest title/alias (characters) that may be linked — stops one-letter titles from linking everywhere |
 | Ignore Accents When Matching | On | `cafe` can link to a note titled *Café* |
 | Skip Self-references | On | Never link a note's title (or aliases) inside itself |
@@ -163,7 +169,7 @@ TypeScript 7 (native compiler) with oxlint in type-aware mode (tsgolint), Pretti
 ```bash
 bun install        # install dependencies
 bun run dev        # watch mode (rebuilds main.js)
-bun run test       # unit tests (129 tests, pure string logic)
+bun run test       # unit tests (226 tests, pure string logic)
 bun run check      # typecheck + lint + format + tests + production build
 ```
 
@@ -172,15 +178,30 @@ bun run check      # typecheck + lint + format + tests + production build
 ```text
 src/
 ├── main.ts            # commands, preview/undo flows, metadata-cache index
-├── settings.ts        # settings tab (validated inputs, serialized saves)
+├── settings.ts        # settings tab (descriptor toggles, serialized saves)
 ├── types.ts           # pure settings domain + normalization/migration
+├── ui/modals.ts       # confirm/preview/proposer dialogs (shared labeled rows)
 └── lib/               # pure matching engine (unit-tested, no Obsidian imports)
     ├── text.ts            # accent/typographic folding with index map
     ├── protected-ranges.ts# structural scanner for no-touch zones
-    ├── matcher.ts         # prepared term index + longest-first matching
-    ├── link-builder.ts    # the three link syntaxes
-    └── auto-linker.ts     # per-note pipeline (aliases, opt-out, preview details)
+    ├── matcher.ts         # prepared term index (Aho-Corasick) + longest-first matching
+    ├── link-builder.ts    # the three link syntaxes (+ section targets)
+    ├── auto-linker.ts     # per-note pipeline (aliases, opt-out, preview details)
+    ├── learned-aliases.ts # learned-alias harvest filter + proposer rules
+    ├── note-metadata.ts   # frontmatter alias/title extraction (pure)
+    ├── opt-out.ts         # per-note opt-out frontmatter parser
+    └── snapshot.ts        # undo snapshot collector
 ```
+
+A runnable demo vault lives in [`examples/demo-vault/`](examples/demo-vault/) and is exercised by the gate (`bun run demo:check` asserts exact rewrites for accents, learned aliases, duplicates, opt-out and section links). `bun run perf:check` ratchets the matching engine against a seeded baseline; `bun run validate` is the CI entry point.
+
+## ⚠️ Known limitations
+
+- **Mobile runtime** is not exercised on a real device: the plugin uses only the vault API (no Node dependencies), previews were verified at a 390px viewport, and desktop Obsidian headlessly — screen readers and phones remain untested.
+- **Learned aliases** come from Obsidian's metadata cache: notes created or renamed seconds ago may not be indexed yet (the vault preview counts them).
+- **Undo** is session-scoped and size-capped (32 MiB snapshot): oversized runs warn before applying now, but older runs cannot be restored after a restart.
+- **Link-syntax characters** (`[ ] | # ^`) in a note title or heading make it unlinkable in wikilink modes (they cannot be represented safely); markdown links still work via percent-encoding.
+- **Section links** only use headings that exist in exactly one note; common headings like "Introduction" are reported as ambiguous, never guessed.
 
 ## 🗺️ Roadmap
 
@@ -188,8 +209,8 @@ src/
 - [x] Preview before applying (note + vault)
 - [x] Undo last run
 - [x] Ignored titles, minimum length, heading skipping, per-note opt-out
-- [ ] Learned aliases from existing `[[Title|alias]]` links
-- [ ] Section-target links (`[[Note#Heading]]` from plain section names)
+- [x] Learned aliases from existing `[[Title|alias]]` links
+- [x] Section-target links (`[[Note#Heading]]` from plain section names)
 - [ ] Optional live linking while typing (pause-to-link)
 - [ ] Semantic (meaning-based) suggestions
 

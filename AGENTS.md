@@ -27,13 +27,17 @@ Always run `bun run check` before considering work done. It must exit 0.
 
 ```
 src/
-  main.ts                      Plugin entry: settings load/save, two commands
-                               (active note / whole vault with confirmation),
-                               atomic writes via Vault.process(). Kept thin.
+  main.ts                      Plugin entry: settings load/save, four commands
+                               (active note / whole vault / undo / propose
+                               learned aliases), atomic writes via
+                               Vault.process() + processFrontMatter (proposer).
   types.ts                     Pure domain types + defaults +
                                normalizePluginSettings() (migrates legacy v1
                                data.json keys for free).
-  settings.ts                  Settings tab (validated inputs, inline docs).
+  settings.ts                  Settings tab (descriptor-driven toggles,
+                               validated inputs, inline docs).
+  ui/modals.ts                 Confirm/preview/proposer dialogs: one labeled
+                               selection-row component, Cancel-first buttons.
   lib/text.ts                  escapeRegExp, frontmatter splitter,
                                stripAccentsWithMap() - accent removal that
                                keeps a UTF-16-aligned index map back to the
@@ -41,11 +45,17 @@ src/
   lib/protected-ranges.ts      Structural scanner: fenced/inline code,
                                wikilinks/embeds, markdown links/images,
                                $$math$$, HTML comments.
-  lib/matcher.ts               Longest-first Unicode-boundary matching,
-                               protected-range filtering, overlap resolution.
-  lib/link-builder.ts          The three link syntaxes + percent-encoding.
+  lib/matcher.ts               Longest-first Unicode-boundary matching over
+                               an Aho-Corasick automaton (section terms +
+                               unique-only heading gate), overlap resolution.
+  lib/link-builder.ts          The three link syntaxes + section targets +
+                               percent-encoding.
   lib/auto-linker.ts           Pure per-note orchestrator (frontmatter kept,
                                body rebuilt around kept matches).
+  lib/learned-aliases.ts       Learned-alias harvest filter + proposer rules.
+  lib/note-metadata.ts         Pure frontmatter alias/title extraction.
+  lib/opt-out.ts               Per-note opt-out frontmatter parser.
+  lib/snapshot.ts              Undo snapshot collector (32 MiB cap, dedupe).
   lib/*.test.ts                Vitest suites co-located with their modules.
 ```
 
