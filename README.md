@@ -19,7 +19,7 @@
 ## TL;DR
 
 - Add the plugin to your vault, open the command palette, run **Auto-link active note** or **Auto-link entire vault…**, review the preview, apply — done.
-- Alias-aware (`coffeehouse` → `[[Café|coffeehouse]]`), accent- and case-insensitive, with an **Undo last auto-link run** command to roll any run back.
+- Alias-aware (`coffeehouse` → `[[Café|coffeehouse]]`), accent- and case-insensitive, with an **Undo last auto-link run** command to roll the last run back (size-capped snapshot).
 - Desktop and mobile, single folder install, no Python, no bridge plugin.
 
 ## Table of Contents
@@ -145,7 +145,7 @@ TypeScript 7 (native compiler) with oxlint in type-aware mode (tsgolint), Pretti
 ```bash
 bun install        # install dependencies
 bun run dev        # watch mode (rebuilds main.js)
-bun run test       # unit tests (126 tests, pure string logic)
+bun run test       # unit tests (128 tests, pure string logic)
 bun run check      # typecheck + lint + format + tests + production build
 ```
 

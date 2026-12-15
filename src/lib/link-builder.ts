@@ -63,14 +63,18 @@ export function buildLink(
     options?.escapePipeForTable === true
       ? value.replace(/(?<!\\)\|/gu, '\\|')
       : value;
+  const separator = options?.escapePipeForTable === true ? '\\|' : '|';
   switch (settings.linkType) {
     case 'simple-wikilink': {
       // Qualified duplicates keep the title as VISIBLE text: a bare
       // [[Folder/Title]] would render the path instead of the title.
+      // A qualified target equal to the bare title (root copy) needs
+      // no qualifier at all - never emit [[Title|Title]].
       const qualified = options?.qualifiedTarget;
-      return qualified === undefined
-        ? `[[${match.title}]]`
-        : `[[${escapePipes(qualified)}|${escapePipes(match.title)}]]`;
+      if (qualified === undefined || qualified === match.title) {
+        return `[[${escapePipes(match.title)}]]`;
+      }
+      return `[[${escapePipes(qualified)}${separator}${escapePipes(match.title)}]]`;
     }
     case 'wikilink': {
       const alias = settings.preserveCase ? match.matchedText : match.title;
@@ -78,10 +82,9 @@ export function buildLink(
       if (alias === match.title && options?.qualifiedTarget === undefined) {
         return `[[${escapePipes(match.title)}]]`;
       }
-      if (alias === match.title) {
-        return `[[${target}]]`;
-      }
-      const separator = options?.escapePipeForTable === true ? '\\|' : '|';
+      // Collapse (alias === title) must NOT drop the alias when a
+      // qualified target exists: bare [[Folder/Title]] would display
+      // the path instead of the title.
       return `[[${target}${separator}${escapePipes(alias)}]]`;
     }
     case 'markdown': {

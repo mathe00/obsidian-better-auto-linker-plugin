@@ -193,33 +193,42 @@ export function prepareIndexForEntries(
  * `better-auto-linker: off` (also `false`/`no`, case-insensitive).
  */
 export function hasAutoLinkOptOut(frontmatter: string): boolean {
+  const isOptOutValue = (value: string): boolean =>
+    value === 'off' || value === 'false' || value === 'no';
   // Block-scalar tracking: lines inside a `key: |`/`>` block are literal
   // text, never keys - an example opt-out line quoted there must not
-  // silently opt the whole note out.
+  // silently opt the whole note out. When the block scalar IS our key's
+  // value, only the FULL unfolded scalar decides (a first line of "off"
+  // followed by more content is a different value).
   let blockScalarKeyIndent: number | null = null;
-  let awaitingBlockScalarValue = false;
+  let blockScalarValueLines: string[] | null = null;
+  const decideBlockScalar = (): boolean | null =>
+    blockScalarValueLines === null
+      ? null
+      : isOptOutValue(blockScalarValueLines.join(' ').trim().toLowerCase());
   for (const line of frontmatter.split('\n')) {
     const indent = line.length - line.trimStart().length;
     const isBlank = line.trim() === '';
     if (blockScalarKeyIndent !== null) {
       if (isBlank || indent > blockScalarKeyIndent) {
-        if (awaitingBlockScalarValue && !isBlank) {
-          // `better-auto-linker: |` followed by its first content line:
-          // that content IS the value.
-          const value = line.trim().toLowerCase();
-          return value === 'off' || value === 'false' || value === 'no';
+        if (blockScalarValueLines !== null && !isBlank) {
+          blockScalarValueLines.push(line.trim());
         }
         continue;
       }
+      const decided = decideBlockScalar();
+      if (decided !== null) {
+        return decided;
+      }
       blockScalarKeyIndent = null;
-      awaitingBlockScalarValue = false;
+      blockScalarValueLines = null;
     }
     const blockScalar = /^(\s*)(?:[\w.-]+)\s*:\s*[|>][+-]?\s*(?:#.*)?$/.exec(
       line
     );
     if (blockScalar !== null) {
       blockScalarKeyIndent = (blockScalar[1] ?? '').length;
-      awaitingBlockScalarValue = /^better-auto-linker\s*:/u.test(line);
+      blockScalarValueLines = /^better-auto-linker\s*:/u.test(line) ? [] : null;
       continue;
     }
     // Top-level keys only (column 0): a nested/indented lookalike key or
@@ -239,9 +248,9 @@ export function hasAutoLinkOptOut(frontmatter: string): boolean {
       raw = (raw.split(/\s+#/u)[0] ?? '').trim();
     }
     const value = raw.toLowerCase();
-    return value === 'off' || value === 'false' || value === 'no';
+    return isOptOutValue(value);
   }
-  return false;
+  return decideBlockScalar() ?? false;
 }
 
 /** Whether the line containing `offset` carries an unescaped `|` (table row). */

@@ -116,7 +116,29 @@ describe('buildLink', () => {
       createDefaultSettings(),
       { qualifiedTarget: 'B/Index' }
     );
-    expect(collapsed).toBe('[[B/Index]]');
+    // Collapsed alias must not drop the alias when qualified: bare
+    // [[B/Index]] would DISPLAY the folder path instead of the title.
+    expect(collapsed).toBe('[[B/Index|Index]]');
+  });
+
+  it('uses a table-escaped separator in the simple qualified branch', () => {
+    const link = buildLink(
+      makeMatch('Index', 'Index'),
+      'B/Index.md',
+      { ...createDefaultSettings(), linkType: 'simple-wikilink' as const },
+      { qualifiedTarget: 'B/Index', escapePipeForTable: true }
+    );
+    expect(link).toBe('[[B/Index\\|Index]]');
+  });
+
+  it('collapses the simple branch when the qualified target is the title', () => {
+    const link = buildLink(
+      makeMatch('Index', 'Index'),
+      'Index.md',
+      { ...createDefaultSettings(), linkType: 'simple-wikilink' as const },
+      { qualifiedTarget: 'Index' }
+    );
+    expect(link).toBe('[[Index]]');
   });
 
   it('escapes embedded pipes in alias and label inside tables', () => {

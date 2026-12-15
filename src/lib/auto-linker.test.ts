@@ -311,6 +311,12 @@ describe('processNoteContent', () => {
       '---\nbetter-auto-linker: |\n  off\n---\nProject X here.'
     );
     expect(blockValue.optedOut).toBe(true);
+    // A multi-line scalar merely BEGINNING with "off" is not "off".
+    const multiLine = run(
+      '---\nbetter-auto-linker: |\n  off\n  words\n---\nProject X here.'
+    );
+    expect(multiLine.optedOut).toBe(false);
+    expect(multiLine.changed).toBe(true);
   });
 
   it('captures snapshots up to the cap and discards by path', () => {
