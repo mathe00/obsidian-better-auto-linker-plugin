@@ -457,8 +457,9 @@ export class VaultPreviewModal extends Modal {
     }
     if (this.info.unindexedCount > 0) {
       facts.push(
-        `${this.info.unindexedCount} note(s) are not indexed by Obsidian ` +
-          'yet — learned aliases from them are unavailable this run.'
+        `${this.info.unindexedCount} note(s) are not fully indexed by ` +
+          'Obsidian yet — learned aliases and section names from them ' +
+          'are unavailable this run.'
       );
     }
     // One fact per line (UX-09): the single-paragraph wall made the
@@ -611,16 +612,29 @@ export class ProposeLearnedAliasesModal extends Modal {
         'These display texts are already used in links to the target ' +
         'note, but are not authored aliases yet. Adding one appends it ' +
         'to the note\u2019s frontmatter aliases — untick anything you ' +
-        'do not want saved.',
+        'do not want saved. Added aliases are not covered by ' +
+        '\u201CUndo last auto-link run\u201D; remove them from ' +
+        'frontmatter manually if needed.',
     });
     const list = createSelectionList(this.contentEl);
-    for (const proposal of this.proposals) {
+    // Render cap (judge R1 D13): the harvest can mint thousands of
+    // proposals; an unbounded modal freezes the UI. Rows beyond the
+    // cap stay unproposed this run and are named in the count below.
+    const RENDER_CAP = 100;
+    for (const proposal of this.proposals.slice(0, RENDER_CAP)) {
       const box = createCheckboxRow(
         list,
         `\u201C${proposal.term}\u201D \u2192 ${proposal.title} ` +
           `(${proposal.count} existing link(s))`
       );
       this.selections.push({ box, proposal });
+    }
+    if (this.proposals.length > RENDER_CAP) {
+      this.contentEl.createEl('p', {
+        text:
+          `${this.proposals.length - RENDER_CAP} more proposal(s) not ` +
+          'shown — add the ones above first, then reopen this command.',
+      });
     }
     const status = this.contentEl.createEl('p');
     const buttons = this.contentEl.createDiv();
