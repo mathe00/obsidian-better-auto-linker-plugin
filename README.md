@@ -131,7 +131,7 @@ Upgrading from v1? Your *Excluded Folders* setting carries over automatically.
 
 Open the command palette (`Ctrl/Cmd+P`):
 
-- **Auto-link active note** — previews the mentions found in the current note (one checkbox per target title), then links the selected ones and reports how many links were created.
+- **Auto-link active note** — previews the mentions found in the current note (one checkbox per title and surface — title, alias and learned surfaces can be accepted independently), then links the selected ones and reports how many links were created.
 - **Auto-link entire vault…** — dry-scans every eligible note, previews the notes that would change (one checkbox per note), then rewrites the selected ones with a cancellable progress notice.
 - **Undo last auto-link run** — restores the notes changed by the last applying run to their exact pre-run content (session-scoped snapshot, size-capped: oversized runs warn that the undo snapshot is incomplete; the vault preview tells you the run is undoable before you apply).
 - **Propose learned aliases…** — lists display texts already used in links that are not authored aliases yet; untick anything you do not want saved, then apply to append the selected ones to each note's frontmatter `aliases`.
@@ -157,7 +157,7 @@ better-auto-linker: off
 | Ignore Accents When Matching | On | `cafe` can link to a note titled *Café* |
 | Skip Self-references | On | Never link a note's title (or aliases) inside itself |
 | Skip Heading Lines | Off | Never create links inside `# heading` lines |
-| Link First Occurrence Only | Off | Only the first mention of each title per note becomes a link |
+| Link First Occurrence Only | Off | Only the first mention of each target note per note becomes a link; a mention already linked (even via alias or section) counts as that first occurrence |
 | Preview Before Applying | On | Reviewable preview before any rewrite; off = apply immediately (vault keeps its confirmation dialog) |
 | Excluded Folders | *(empty)* | One folder path per line; matching notes are never scanned nor targeted |
 | Ignored Titles | *(empty)* | One term per line; never turned into links even when a note has that title |
@@ -170,7 +170,7 @@ TypeScript 7 (native compiler) with oxlint in type-aware mode (tsgolint), Pretti
 bun install        # install dependencies
 bun run dev        # watch mode (rebuilds main.js)
 bun run test       # unit tests (226 tests, pure string logic)
-bun run check      # typecheck + lint + format + tests + production build
+bun run check      # typecheck + lint + format + tests + demo vault + production build
 ```
 
 > The compiled `main.js` **is committed** on purpose: installing by downloading files straight from the repository stays possible without a release pipeline.
