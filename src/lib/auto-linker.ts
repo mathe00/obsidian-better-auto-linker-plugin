@@ -25,6 +25,28 @@ export interface NoteIndexEntry {
 }
 
 /**
+ * Groups entries by title, preserving entry order within each group
+ * (path order, as supplied). Built ONCE per command run by the host and
+ * passed in via {@link ProcessNoteArgs.entriesByTitle} (perf audit
+ * PERF-2): rebuilding it per note made vault runs O(notes x entries)
+ * before any matching happened.
+ */
+export function groupEntriesByTitle(
+  entries: readonly NoteIndexEntry[]
+): Map<string, NoteIndexEntry[]> {
+  const groups = new Map<string, NoteIndexEntry[]>();
+  for (const entry of entries) {
+    const group = groups.get(entry.title);
+    if (group === undefined) {
+      groups.set(entry.title, [entry]);
+    } else {
+      group.push(entry);
+    }
+  }
+  return groups;
+}
+
+/**
  * Titles owned by more than one entry, in first-appearance order.
  * Pure (test audit EX-2): command previews report these so users know
  * bare-title links are disambiguated by folder, never silently guessed.
@@ -32,12 +54,8 @@ export interface NoteIndexEntry {
 export function duplicateTitlesOf(
   entries: readonly NoteIndexEntry[]
 ): string[] {
-  const counts = new Map<string, number>();
-  for (const entry of entries) {
-    counts.set(entry.title, (counts.get(entry.title) ?? 0) + 1);
-  }
-  return [...counts.entries()]
-    .filter(([, count]) => count > 1)
+  return [...groupEntriesByTitle(entries).entries()]
+    .filter(([, group]) => group.length > 1)
     .map(([title]) => title);
 }
 
@@ -53,6 +71,13 @@ export interface ProcessNoteArgs {
   readonly selfTitle?: string | undefined;
   /** Vault-relative path of the note being processed (same-folder wins). */
   readonly sourcePath?: string | undefined;
+  /**
+   * Title → entries grouping built once per run (see
+   * {@link groupEntriesByTitle}); built on the spot when absent
+   * (single-note/test callers).
+   */
+  readonly entriesByTitle?:
+    ReadonlyMap<string, readonly NoteIndexEntry[]> | undefined;
   /**
    * Precompiled index for a whole run; when absent, one is built from
    * `entries` + `settings` for this single note.
@@ -386,16 +411,11 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
   // Title→path resolution: a candidate living in the source note's own
   // folder wins (mirroring Obsidian's link resolution), otherwise the
   // first entry in path order wins - entries arrive pre-sorted by path,
-  // so resolution stays deterministic either way.
-  const entriesByTitle = new Map<string, NoteIndexEntry[]>();
-  for (const entry of args.entries) {
-    const group = entriesByTitle.get(entry.title);
-    if (group === undefined) {
-      entriesByTitle.set(entry.title, [entry]);
-    } else {
-      group.push(entry);
-    }
-  }
+  // so resolution stays deterministic either way. The grouping arrives
+  // prebuilt from the run bundle (PERF-2); single-note callers build it
+  // here once for this note.
+  const entriesByTitle =
+    args.entriesByTitle ?? groupEntriesByTitle(args.entries);
   const sourceFolder =
     args.sourcePath === undefined ? undefined : folderOf(args.sourcePath);
   const resolvePath = (title: string): string | undefined => {

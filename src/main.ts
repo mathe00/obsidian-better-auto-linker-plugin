@@ -19,6 +19,7 @@ import {
   createSnapshotCollector,
   discardSnapshotContent,
   duplicateTitlesOf,
+  groupEntriesByTitle,
   isAutoLinkOptOutValue,
   prepareIndexForEntries,
   processNoteContent,
@@ -35,6 +36,8 @@ import { AutoLinkerSettingTab } from './settings';
 /** Everything one command run needs, frozen at run start. */
 interface IndexBundle {
   readonly entries: readonly NoteIndexEntry[];
+  /** Title → entries grouping, built once per run (PERF-2). */
+  readonly entriesByTitle: ReadonlyMap<string, readonly NoteIndexEntry[]>;
   readonly prepared: PreparedTitleIndex;
   /** Settings snapshot: mid-run setting changes must not desync matching. */
   readonly settings: AutoLinkerSettings;
@@ -173,6 +176,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     const entries = this.buildIndex();
     return {
       entries,
+      entriesByTitle: groupEntriesByTitle(entries),
       prepared: prepareIndexForEntries(entries, this.settings),
       settings: cloneSettings(this.settings),
       duplicateTitles: duplicateTitlesOf(entries),
@@ -242,6 +246,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         result = processNoteContent({
           content: data,
           entries: bundle.entries,
+          entriesByTitle: bundle.entriesByTitle,
           preparedIndex: bundle.prepared,
           settings: bundle.settings,
           selfTitle: file.basename,
@@ -285,6 +290,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       return processNoteContent({
         content,
         entries: bundle.entries,
+        entriesByTitle: bundle.entriesByTitle,
         preparedIndex: bundle.prepared,
         settings: bundle.settings,
         selfTitle: file.basename,

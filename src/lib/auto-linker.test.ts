@@ -10,6 +10,7 @@ import {
   createSnapshotCollector,
   discardSnapshotContent,
   duplicateTitlesOf,
+  groupEntriesByTitle,
   isAutoLinkOptOutValue,
   processNoteContent,
   type NoteIndexEntry,
@@ -633,6 +634,29 @@ describe('processNoteContent', () => {
     ).toEqual(['Index', 'Pair']);
     expect(duplicateTitlesOf([])).toEqual([]);
     expect(duplicateTitlesOf([{ title: 'Solo', path: 'Solo.md' }])).toEqual([]);
+  });
+
+  it('groups entries by title preserving order (PERF-2)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Index', path: 'A/Index.md' },
+      { title: 'Solo', path: 'Solo.md' },
+      { title: 'Index', path: 'B/Index.md' },
+    ];
+    const groups = groupEntriesByTitle(entries);
+    expect(groups.get('Index')?.map((e) => e.path)).toEqual([
+      'A/Index.md',
+      'B/Index.md',
+    ]);
+    expect(groups.get('Solo')).toHaveLength(1);
+    // A prebuilt grouping passed in drives resolution identically.
+    const result = processNoteContent({
+      content: 'see the Index page',
+      entries,
+      entriesByTitle: groups,
+      settings: { ...createDefaultSettings(), linkType: 'markdown' },
+      sourcePath: 'B/Note.md',
+    });
+    expect(result.content).toBe('see the [Index](B/Index.md) page');
   });
 
   it('skips heading lines when skipHeadings is on', () => {
