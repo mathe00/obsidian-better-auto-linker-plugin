@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   harvestLearnedAliases,
+  learnedAliasProposals,
   learnedAliasesByTitle,
   type LearnedAliasRecord,
 } from './learned-aliases';
@@ -131,6 +132,71 @@ describe('harvestLearnedAliases', () => {
     expect(
       harvestLearnedAliases([record({ displayText: '  coffeehouse  ' })], true)
     ).toEqual([{ term: 'coffeehouse', title: 'Café', count: 1 }]);
+  });
+});
+
+describe('learnedAliasProposals (O-3)', () => {
+  const entries = [
+    { title: 'Café', path: 'Places/Café.md', aliases: ['Coffeehouse'] },
+    { title: 'Tea House', path: 'Places/Tea House.md' },
+  ];
+
+  it('proposes surfaces not already authored anywhere', () => {
+    const proposals = learnedAliasProposals(
+      [
+        { term: 'brew spot', title: 'Café', count: 3 },
+        { term: 'tea time', title: 'Tea House', count: 1 },
+      ],
+      entries,
+      true
+    );
+    expect(proposals).toEqual([
+      { term: 'brew spot', title: 'Café', count: 3 },
+      { term: 'tea time', title: 'Tea House', count: 1 },
+    ]);
+  });
+
+  it('skips surfaces already authored for that note (alias/title, normalized)', () => {
+    const proposals = learnedAliasProposals(
+      [
+        { term: 'coffeehouse', title: 'Café', count: 2 },
+        { term: 'CAFÉ', title: 'Café', count: 1 },
+      ],
+      entries,
+      true
+    );
+    expect(proposals).toEqual([]);
+  });
+
+  it('skips surfaces claimed by another note authored data', () => {
+    const proposals = learnedAliasProposals(
+      [{ term: 'Coffeehouse', title: 'Tea House', count: 2 }],
+      entries,
+      true
+    );
+    expect(proposals).toEqual([]);
+  });
+
+  it('skips surfaces two learned titles claim (ambiguous)', () => {
+    const proposals = learnedAliasProposals(
+      [
+        { term: 'hangout', title: 'Café', count: 2 },
+        { term: 'Hangout', title: 'Tea House', count: 1 },
+      ],
+      entries,
+      true
+    );
+    expect(proposals).toEqual([]);
+  });
+
+  it('skips ignored terms', () => {
+    const proposals = learnedAliasProposals(
+      [{ term: 'brew spot', title: 'Café', count: 1 }],
+      entries,
+      true,
+      ['Brew Spot']
+    );
+    expect(proposals).toEqual([]);
   });
 });
 

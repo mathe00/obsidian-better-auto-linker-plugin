@@ -123,6 +123,96 @@ export function harvestLearnedAliases(
   return [...byKey.values()];
 }
 
+/** One pin-able proposal: a learned surface worth authoring as a frontmatter alias. */
+export interface LearnedAliasProposal {
+  readonly term: string;
+  readonly title: string;
+  readonly count: number;
+}
+
+/** Structural view of an index entry for proposal exclusion checks. */
+export interface ProposalEntryView {
+  readonly title: string;
+  readonly aliases?: readonly string[] | undefined;
+  readonly frontmatterTitle?: string | undefined;
+}
+
+/**
+ * Filters harvested aliases down to surfaces worth proposing as
+ * authored frontmatter aliases (roadmap O-3 proposer). A surface is
+ * dropped when it is already authored for that note (title, fm
+ * title, or an existing alias, normalized), when any OTHER note
+ * claims the same normalized surface as title/fm data (it would lose
+ * or ambiguate at link time), when two learned titles claim it, or
+ * when the user ignores the term. Pure; the modal only renders and
+ * confirms, the frontmatter write stays in the host command.
+ */
+export function learnedAliasProposals(
+  learned: readonly LearnedAlias[],
+  entries: readonly ProposalEntryView[],
+  ignoreAccents: boolean,
+  ignoredTitles: readonly string[] = []
+): LearnedAliasProposal[] {
+  const ignored = new Set(
+    ignoredTitles.map((title) => termKey(title, ignoreAccents))
+  );
+  // Normalized surface -> owning title, from authored data only.
+  const authoredOwnerByKey = new Map<string, string>();
+  const authoredKeysByTitle = new Map<string, Set<string>>();
+  const claim = (title: string, surface: string): void => {
+    const key = termKey(surface, ignoreAccents);
+    if (!authoredOwnerByKey.has(key)) {
+      authoredOwnerByKey.set(key, title);
+    }
+    const keys = authoredKeysByTitle.get(title) ?? new Set<string>();
+    keys.add(key);
+    authoredKeysByTitle.set(title, keys);
+  };
+  for (const entry of entries) {
+    claim(entry.title, entry.title);
+    const fmTitle = entry.frontmatterTitle?.trim();
+    if (fmTitle !== undefined && fmTitle !== '') {
+      claim(entry.title, fmTitle);
+    }
+    for (const alias of entry.aliases ?? []) {
+      if (alias.trim() !== '') {
+        claim(entry.title, alias);
+      }
+    }
+  }
+  // Learned surfaces claimed by more than one title are ambiguous.
+  const learnedTitlesByKey = new Map<string, Set<string>>();
+  for (const alias of learned) {
+    const key = termKey(alias.term, ignoreAccents);
+    const titles = learnedTitlesByKey.get(key) ?? new Set<string>();
+    titles.add(alias.title);
+    learnedTitlesByKey.set(key, titles);
+  }
+  const proposals: LearnedAliasProposal[] = [];
+  for (const alias of learned) {
+    const key = termKey(alias.term, ignoreAccents);
+    if (ignored.has(key)) {
+      continue;
+    }
+    if (authoredKeysByTitle.get(alias.title)?.has(key) === true) {
+      continue;
+    }
+    const authoredOwner = authoredOwnerByKey.get(key);
+    if (authoredOwner !== undefined && authoredOwner !== alias.title) {
+      continue;
+    }
+    if ((learnedTitlesByKey.get(key)?.size ?? 0) > 1) {
+      continue;
+    }
+    proposals.push({
+      term: alias.term,
+      title: alias.title,
+      count: alias.count,
+    });
+  }
+  return proposals;
+}
+
 /**
  * Groups harvested aliases by canonical title for index entries:
  * title → surfaces in harvest order (first-claimant precedence is

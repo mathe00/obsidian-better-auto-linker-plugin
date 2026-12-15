@@ -34,18 +34,22 @@ import {
 import { isAutoLinkOptOutValue } from './lib/opt-out';
 import {
   harvestLearnedAliases,
+  learnedAliasProposals,
   learnedAliasesByTitle,
+  type LearnedAlias,
   type LearnedAliasRecord,
 } from './lib/learned-aliases';
 import { surfaceKey, type PreparedTitleIndex } from './lib/matcher';
 import { parseNoteFrontmatter } from './lib/note-metadata';
 import {
   ActiveNotePreviewModal,
+  ProposeLearnedAliasesModal,
   UndoConfirmModal,
   VaultConfirmModal,
   VaultPreviewModal,
   type VaultPreviewRow,
 } from './ui/modals';
+import type { LearnedAliasProposal } from './lib/learned-aliases';
 import { AutoLinkerSettingTab } from './settings';
 
 /** How to stop a long run, stated in every progress message (UX-05). */
@@ -78,6 +82,12 @@ interface IndexBundle {
    * could not teach aliases this run.
    */
   readonly unindexedCount: number;
+  /**
+   * This run's harvested learned aliases (O-3 proposer input),
+   * independent of the linking toggle: harvesting is cache reads
+   * only, attaching to entries is what the toggle gates.
+   */
+  readonly learnedAliases: readonly LearnedAlias[];
 }
 
 /**
@@ -139,6 +149,14 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: 'propose-learned-aliases',
+      name: 'Propose learned aliases…',
+      callback: () => {
+        void this.runProposeLearnedAliases();
+      },
+    });
+
     this.addSettingTab(new AutoLinkerSettingTab(this.app, this));
   }
 
@@ -188,6 +206,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     readonly entries: NoteIndexEntry[];
     readonly learnedSurfaceKeys: ReadonlySet<string>;
     readonly unindexedCount: number;
+    readonly learnedAliases: LearnedAlias[];
   } {
     const files = this.app.vault
       .getMarkdownFiles()
@@ -206,9 +225,6 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         headings: cache?.headings?.map((heading) => heading.heading),
       };
     });
-    if (!this.settings.includeLearnedAliases) {
-      return { entries, learnedSurfaceKeys: new Set(), unindexedCount: 0 };
-    }
     // Learned-alias harvest (H1): existing links in eligible notes
     // teach display surfaces. Destination resolution goes through the
     // metadata cache (never a raw text scan), and only destinations
@@ -242,7 +258,10 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       }
     }
     const learned = harvestLearnedAliases(records, this.settings.ignoreAccents);
-    if (learned.length > 0) {
+    // Harvesting always runs (cache reads only; the O-3 proposer
+    // consumes it regardless of the linking toggle), but surfaces
+    // attach to entries - and thus to matching - only when enabled.
+    if (this.settings.includeLearnedAliases && learned.length > 0) {
       const byTitle = learnedAliasesByTitle(learned);
       entries = entries.map((entry) => {
         const surfaces = byTitle.get(entry.title);
@@ -259,12 +278,14 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         )
       ),
       unindexedCount,
+      learnedAliases: learned,
     };
   }
 
   /** Builds entries + compiled index once for a whole command run. */
   private buildBundle(): IndexBundle {
-    const { entries, learnedSurfaceKeys, unindexedCount } = this.buildIndex();
+    const { entries, learnedSurfaceKeys, unindexedCount, learnedAliases } =
+      this.buildIndex();
     return {
       entries,
       entriesByTitle: groupEntriesByTitle(entries),
@@ -275,6 +296,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       duplicateTitles: duplicateTitlesOf(entries),
       learnedSurfaceKeys,
       unindexedCount,
+      learnedAliases,
     };
   }
 
@@ -575,6 +597,105 @@ export default class BetterAutoLinkerPlugin extends Plugin {
           snapshotTruncationNote(collector, 'note')
       );
     });
+  }
+
+  /**
+   * Learned-alias proposer command (O-3): surfaces the harvest found
+   * that are not authored anywhere yet, and - only for items the user
+   * explicitly keeps checked - appends them to the target notes'
+   * frontmatter `aliases`. This is the one command that writes
+   * frontmatter (bucket-D persisted data): every write is per-item
+   * confirmed in the modal, deduped against what is already there,
+   * and failures are named instead of swallowed. Surfaces whose
+   * title is a duplicate basename are excluded: the harvest knows
+   * the basename, not which copy the alias belongs to.
+   */
+  private async runProposeLearnedAliases(): Promise<void> {
+    await this.withRunGuard(async (): Promise<void> => {
+      const bundle = this.buildBundle();
+      const duplicateTitleSet = new Set(bundle.duplicateTitles);
+      const proposals = learnedAliasProposals(
+        bundle.learnedAliases,
+        bundle.entries,
+        bundle.settings.ignoreAccents,
+        bundle.settings.ignoredTitles
+      ).filter((proposal) => !duplicateTitleSet.has(proposal.title));
+      if (proposals.length === 0) {
+        new Notice('No new learned aliases to propose.');
+        return;
+      }
+      new ProposeLearnedAliasesModal(this.app, proposals, (selected) => {
+        void this.applyLearnedAliasProposals(selected, bundle);
+      }).open();
+    });
+  }
+
+  /** Writes confirmed proposals into frontmatter, grouped by note. */
+  private async applyLearnedAliasProposals(
+    selected: readonly LearnedAliasProposal[],
+    bundle: IndexBundle
+  ): Promise<void> {
+    const termsByTitle = new Map<string, string[]>();
+    for (const proposal of selected) {
+      const terms = termsByTitle.get(proposal.title) ?? [];
+      terms.push(proposal.term);
+      termsByTitle.set(proposal.title, terms);
+    }
+    let addedAliases = 0;
+    let touchedNotes = 0;
+    const failedPaths: string[] = [];
+    for (const [title, terms] of termsByTitle) {
+      const entry = bundle.entriesByTitle.get(title)?.[0];
+      const file = entry === undefined ? null : this.findFile(entry.path);
+      if (file === null) {
+        failedPaths.push(entry?.path ?? title);
+        continue;
+      }
+      try {
+        await this.app.fileManager.processFrontMatter(
+          file,
+          (frontmatter: Record<string, unknown>) => {
+            const current: unknown = frontmatter['aliases'];
+            const list: string[] =
+              typeof current === 'string'
+                ? [current]
+                : Array.isArray(current)
+                  ? current.filter(
+                      (item): item is string => typeof item === 'string'
+                    )
+                  : [];
+            for (const term of terms) {
+              if (
+                !list.some(
+                  (existing) => existing.toLowerCase() === term.toLowerCase()
+                )
+              ) {
+                list.push(term);
+              }
+            }
+            frontmatter['aliases'] = list;
+          }
+        );
+        addedAliases += terms.length;
+        touchedNotes += 1;
+      } catch (error) {
+        failedPaths.push(file.path);
+        console.error(
+          `[better-auto-linker] Failed to add aliases to ${file.path}:`,
+          error
+        );
+      }
+    }
+    let summary = `Added ${addedAliases} learned alias(es) to ${touchedNotes} note(s).`;
+    if (failedPaths.length > 0) {
+      const firstFailed = failedPaths[0] ?? 'unknown note';
+      summary +=
+        ` ${failedPaths.length} note(s) failed ` +
+        `(first: ${firstFailed}) — see console for the full list.`;
+      new Notice(summary, 0);
+      return;
+    }
+    new Notice(summary);
   }
 
   /**

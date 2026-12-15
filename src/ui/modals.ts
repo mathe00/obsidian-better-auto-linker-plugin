@@ -16,6 +16,7 @@ import type { AutoLinkerSettings } from '../types';
 import type { ProcessedMatchDetail } from '../lib/auto-linker';
 import { buildLink } from '../lib/link-builder';
 import { surfaceKey } from '../lib/matcher';
+import type { LearnedAliasProposal } from '../lib/learned-aliases';
 
 /** One changed note found by a dry-run vault scan. */
 export interface VaultPreviewRow {
@@ -565,6 +566,77 @@ export class UndoConfirmModal extends Modal {
       () => {
         this.close();
         this.onConfirm();
+      },
+      () => {
+        this.close();
+      }
+    );
+  }
+
+  override onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+/**
+ * Learned-alias proposer (O-3): surfaces found in existing links
+ * that are not authored as frontmatter aliases anywhere yet. Every
+ * row is checked by default; NOTHING is written unless the user
+ * applies with the row still checked - the modal is the per-item
+ * confirmation gate for the plugin's only frontmatter write.
+ */
+export class ProposeLearnedAliasesModal extends Modal {
+  private readonly selections: Array<{
+    readonly box: HTMLInputElement;
+    readonly proposal: LearnedAliasProposal;
+  }> = [];
+
+  constructor(
+    app: App,
+    private readonly proposals: readonly LearnedAliasProposal[],
+    private readonly onApply: (
+      selected: readonly LearnedAliasProposal[]
+    ) => void
+  ) {
+    super(app);
+  }
+
+  override onOpen(): void {
+    const heading = this.contentEl.createEl('h2', {
+      text: 'Propose learned aliases?',
+    });
+    nameDialog(this, heading);
+    this.contentEl.createEl('p', {
+      text:
+        'These display texts are already used in links to the target ' +
+        'note, but are not authored aliases yet. Adding one appends it ' +
+        'to the note\u2019s frontmatter aliases — untick anything you ' +
+        'do not want saved.',
+    });
+    const list = createSelectionList(this.contentEl);
+    for (const proposal of this.proposals) {
+      const box = createCheckboxRow(
+        list,
+        `\u201C${proposal.term}\u201D \u2192 ${proposal.title} ` +
+          `(${proposal.count} existing link(s))`
+      );
+      this.selections.push({ box, proposal });
+    }
+    const status = this.contentEl.createEl('p');
+    const buttons = this.contentEl.createDiv();
+    addCancelApplyButtons(
+      buttons,
+      'Add selected as aliases',
+      () => {
+        const selected = this.selections
+          .filter((selection) => selection.box.checked)
+          .map((selection) => selection.proposal);
+        if (selected.length === 0) {
+          status.setText('No aliases selected — nothing written.');
+          return;
+        }
+        this.close();
+        this.onApply(selected);
       },
       () => {
         this.close();
