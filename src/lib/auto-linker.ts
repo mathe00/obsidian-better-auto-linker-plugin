@@ -234,7 +234,7 @@ export function hasAutoLinkOptOut(frontmatter: string): boolean {
       blockScalarKeyIndent = (blockScalar[1] ?? '').length;
       minKeyIndent = Math.min(minKeyIndent, blockScalarKeyIndent);
       blockScalarValueLines =
-        /^better-auto-linker\s*:/u.test(line) &&
+        /^\s*better-auto-linker\s*:/u.test(line) &&
         blockScalarKeyIndent === minKeyIndent
           ? []
           : null;

@@ -322,6 +322,15 @@ describe('processNoteContent', () => {
       '---\ntitle: x\n better-auto-linker: off\n---\nProject X here.'
     );
     expect(mixedIndent.optedOut).toBe(false);
+    // Consistently indented BLOCK-SCALAR form gets the same treatment.
+    const indentedBlock = run(
+      '---\n title: x\n better-auto-linker: |\n  off\n---\nProject X here.'
+    );
+    expect(indentedBlock.optedOut).toBe(true);
+    const nestedBlock = run(
+      '---\ntitle: x\nouter:\n  better-auto-linker: |\n    off\n---\nProject X here.'
+    );
+    expect(nestedBlock.optedOut).toBe(false);
     // A multi-line scalar merely BEGINNING with "off" is not "off".
     const multiLine = run(
       '---\nbetter-auto-linker: |\n  off\n  words\n---\nProject X here.'
