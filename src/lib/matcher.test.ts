@@ -655,6 +655,39 @@ describe('section terms (H2)', () => {
     expect(matches[0]?.ownerPath).toBe('A/Index.md');
   });
 
+  it('folds İ by identity in accent-sensitive mode (coverage)', () => {
+    const prepared = prepareTitleIndex(
+      [{ term: 'İstanbul', title: 'İstanbul' }],
+      { ignoreAccents: false }
+    );
+    const matches = findTitleMatches('in İstanbul now', prepared, {
+      ignoreAccents: false,
+      skipSelfReferences: false,
+    });
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.matchedText).toBe('İstanbul');
+  });
+
+  it('consumes spaceless overlaps greedily (coverage)', () => {
+    // Occurrences at 0/2/4 overlap: the first consumes to offset 4 and
+    // the overlapping start at 2 is skipped (per-pattern consumption).
+    const matches = match('学习学习学习', ['学习学习']);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.matchedText).toBe('学习学习');
+  });
+
+  it('skips self-references through folded keys (judge R1 D8)', () => {
+    const prepared = prepareTitleIndex([{ term: 'setup', title: 'Setup' }], {
+      ignoreAccents: true,
+    });
+    const matches = findTitleMatches('the setup stuff', prepared, {
+      ignoreAccents: true,
+      skipSelfReferences: true,
+      selfTitle: 'ſetup',
+    });
+    expect(matches).toHaveLength(0);
+  });
+
   it('resolves fold collisions by first claimant with ambiguity reported (judge R1 D8)', () => {
     const prepared = prepareTitleIndex(
       [

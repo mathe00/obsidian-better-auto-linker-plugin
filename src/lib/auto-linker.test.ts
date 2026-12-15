@@ -11,8 +11,7 @@ import {
   type NoteIndexEntry,
 } from './auto-linker';
 import { createDefaultSettings } from '../types';
-import { surfaceKey } from './matcher';
-import { prepareTitleIndex } from './matcher';
+import { prepareTitleIndex, surfaceKey } from './matcher';
 
 const INDEX: NoteIndexEntry[] = [
   { title: 'Machine Learning', path: 'AI/Machine Learning.md' },
@@ -251,6 +250,132 @@ describe('processNoteContent', () => {
     });
     expect(otherCopy.content).toBe(
       'see [[B/Café]] and the [[A/Café|cafe]] again'
+    );
+  });
+
+  it('skips whitespace-only learned aliases at term build (coverage)', () => {
+    const result = processNoteContent({
+      content: 'the coffeehouse is quiet',
+      entries: [
+        { title: 'Café', path: 'Places/Café.md', learnedAliases: ['  '] },
+      ],
+      settings: createDefaultSettings(),
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('resolves existing links through case-variant folder paths (coverage)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'a/Café.md' },
+      { title: 'Café', path: 'A/Café.md' },
+    ];
+    const result = processNoteContent({
+      content: 'see [[a/café]] and the cafe again',
+      entries,
+      settings: {
+        ...createDefaultSettings(),
+        firstOccurrenceOnly: true,
+      },
+      sourcePath: 'A/Note.md',
+    });
+    // [[a/café]] resolves (case-insensitively) to a/Café.md, while the
+    // plain mention resolves same-folder to A/Café.md - both link.
+    expect(result.content).toBe('see [[a/café]] and the [[A/Café|cafe]] again');
+  });
+
+  it('ignores empty wikilink targets and unknown targets (coverage)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    const empty = processNoteContent({
+      content: '[[ ]] and the cafe again',
+      entries: INDEX,
+      settings,
+    });
+    expect(empty.content).toBe('[[ ]] and the [[Café|cafe]] again');
+    const unknown = processNoteContent({
+      content: 'see [[Nowhere]] and the cafe again',
+      entries: INDEX,
+      settings,
+    });
+    expect(unknown.content).toBe('see [[Nowhere]] and the [[Café|cafe]] again');
+  });
+
+  it('resolves bare existing links same-folder-first among duplicates (coverage)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'A/Café.md' },
+      { title: 'Café', path: 'B/Café.md' },
+    ];
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    // Source in A: bare [[Café]] already links A/Café - suppressed.
+    const inA = processNoteContent({
+      content: 'see [[Café]] and the cafe again',
+      entries,
+      settings,
+      sourcePath: 'A/Note.md',
+    });
+    expect(inA.changed).toBe(false);
+    // Source in C (no Café copy there): bare [[Café]] resolves to the
+    // first copy by path order - still suppressed.
+    const inC = processNoteContent({
+      content: 'see [[Café]] and the cafe again',
+      entries,
+      settings,
+      sourcePath: 'C/Note.md',
+    });
+    expect(inC.changed).toBe(false);
+    // No source path at all: first copy by path order.
+    const noSource = processNoteContent({
+      content: 'see [[Café]] and the cafe again',
+      entries,
+      settings,
+    });
+    expect(noSource.changed).toBe(false);
+  });
+
+  it('ignores markdown links inside code fences for first-occurrence (coverage)', () => {
+    const result = processNoteContent({
+      content: '```\n[x](Places/Café.md)\n```\nthe cafe again',
+      entries: INDEX,
+      settings: {
+        ...createDefaultSettings(),
+        firstOccurrenceOnly: true,
+      },
+    });
+    expect(result.content).toBe(
+      '```\n[x](Places/Café.md)\n```\nthe [[Café|cafe]] again'
+    );
+  });
+
+  it('falls back to title resolution for orphan owners (coverage)', () => {
+    const prepared = prepareTitleIndex(
+      [
+        {
+          term: 'Setup',
+          title: 'Index',
+          section: 'Setup',
+          ownerPath: 'Ghost/Index.md',
+        },
+        { term: 'Ghost', title: 'Ghost', ownerPath: 'Ghost.md' },
+      ],
+      { ignoreAccents: true, minimumTitleLength: 2 }
+    );
+    const result = processNoteContent({
+      content: 'setup and Ghost and Ghost again',
+      entries: [{ title: 'Index', path: 'A/Index.md' }],
+      settings: {
+        ...createDefaultSettings(),
+        includeSectionLinks: true,
+        firstOccurrenceOnly: true,
+      },
+      preparedIndex: prepared,
+    });
+    expect(result.content).toBe(
+      '[[Index#Setup|setup]] and [[Ghost]] and Ghost again'
     );
   });
 

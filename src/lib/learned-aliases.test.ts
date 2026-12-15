@@ -233,6 +233,60 @@ describe('learnedAliasProposals (O-3)', () => {
   });
 });
 
+describe('harvest caps and proposal authored-data edges (coverage)', () => {
+  it('caps distinct learned terms at MAX_LEARNED_ALIASES', () => {
+    const records: LearnedAliasRecord[] = Array.from(
+      { length: 10005 },
+      (_, i) => record({ displayText: `surface${i}` })
+    );
+    expect(harvestLearnedAliases(records, true)).toHaveLength(10000);
+  });
+
+  it('excludes surfaces authored as frontmatter title, skips blank aliases', () => {
+    const proposals = learnedAliasProposals(
+      [
+        {
+          term: 'onboarding guide',
+          title: 'Note 12',
+          path: 'Note 12.md',
+          count: 1,
+        },
+        {
+          term: 'fresh surface',
+          title: 'Blank FM',
+          path: 'Blank FM.md',
+          count: 1,
+        },
+      ],
+      [
+        {
+          title: 'Note 12',
+          frontmatterTitle: 'Onboarding Guide',
+          aliases: ['  '],
+        },
+        { title: 'Blank FM', frontmatterTitle: '   ' },
+      ],
+      true
+    );
+    expect(proposals).toEqual([
+      { term: 'fresh surface', title: 'Blank FM', count: 1 },
+    ]);
+  });
+
+  it('keeps the first authored owner when two entries claim a surface', () => {
+    const proposals = learnedAliasProposals(
+      [{ term: 'hangout', title: 'B', path: 'B.md', count: 1 }],
+      [
+        { title: 'A', aliases: ['hangout'] },
+        { title: 'B', aliases: ['hangout'] },
+      ],
+      true
+    );
+    // 'hangout' is authored for B itself, so it is not proposed.
+    expect(proposals).toEqual([]);
+  });
+});
+
 describe('learnedAliasesByPath', () => {
   it('groups surfaces under their resolved path in harvest order', () => {
     const byPath = learnedAliasesByPath([
