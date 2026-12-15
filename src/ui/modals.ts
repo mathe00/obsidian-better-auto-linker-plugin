@@ -186,6 +186,7 @@ export class ActiveNotePreviewModal extends Modal {
     settings: AutoLinkerSettings,
     duplicateTitles: readonly string[],
     ambiguousTerms: readonly string[],
+    private readonly snapshotMayTruncate: boolean,
     private readonly onApply: (selected: ReadonlySet<string>) => void
   ) {
     super(app);
@@ -246,6 +247,13 @@ export class ActiveNotePreviewModal extends Modal {
         'Untick anything you do not want linked in this note, then ' +
         'apply. Nothing has been changed yet.',
     });
+    if (this.snapshotMayTruncate) {
+      this.contentEl.createEl('p', {
+        text:
+          'Warning: this note is large enough that the undo snapshot ' +
+          'may exceed its size cap — the run may not be fully undoable.',
+      });
+    }
     const duplicated = this.groups
       .map((group) => group.title)
       .filter((title) => this.duplicateTitles.has(title));
@@ -333,6 +341,8 @@ export class VaultPreviewModal extends Modal {
       readonly failedCount: number;
       readonly ambiguousTerms: readonly string[];
       readonly duplicateTitles: readonly string[];
+      /** Scan-time estimate says the undo snapshot may hit its cap (UX-06). */
+      readonly snapshotMayTruncate: boolean;
     },
     private readonly onApply: (selected: readonly TFile[]) => void
   ) {
@@ -386,6 +396,12 @@ export class VaultPreviewModal extends Modal {
           `folders (${shown}${extra}): links point to the copy in the ` +
           "source note's folder when possible, otherwise the first " +
           'by path order.'
+      );
+    }
+    if (this.info.snapshotMayTruncate) {
+      facts.push(
+        'Warning: the undo snapshot may exceed its size cap — not every ' +
+          'changed note can be restored afterwards.'
       );
     }
     // One fact per line (UX-09): the single-paragraph wall made the

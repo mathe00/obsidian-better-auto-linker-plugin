@@ -19,9 +19,11 @@ import {
   prepareIndexForEntries,
   processNoteContent,
   type NoteIndexEntry,
+  type ProcessNoteArgs,
   type ProcessNoteResult,
 } from './lib/auto-linker';
 import {
+  SNAPSHOT_MAX_BYTES,
   captureSnapshotContent,
   createSnapshotCollector,
   discardSnapshotContent,
@@ -40,6 +42,9 @@ import {
 } from './ui/modals';
 import { AutoLinkerSettingTab } from './settings';
 
+/** How to stop a long run, stated in every progress message (UX-05). */
+const CANCEL_HINT = ' (Click this notice or press Esc to stop.)';
+
 /** Everything one command run needs, frozen at run start. */
 interface IndexBundle {
   readonly entries: readonly NoteIndexEntry[];
@@ -48,6 +53,11 @@ interface IndexBundle {
   readonly prepared: PreparedTitleIndex;
   /** Settings snapshot: mid-run setting changes must not desync matching. */
   readonly settings: AutoLinkerSettings;
+  /** Host markdown-target resolver, bound once per bundle (U-13). */
+  readonly markdownTargetFor: (
+    entryPath: string,
+    sourcePath: string | undefined
+  ) => string | undefined;
   /** Titles owned by more than one entry (duplicate basenames). */
   readonly duplicateTitles: readonly string[];
 }
@@ -182,6 +192,8 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       entriesByTitle: groupEntriesByTitle(entries),
       prepared: prepareIndexForEntries(entries, this.settings),
       settings: cloneSettings(this.settings),
+      markdownTargetFor: (entryPath, sourcePath) =>
+        this.markdownTargetFor(entryPath, sourcePath),
       duplicateTitles: duplicateTitlesOf(entries),
     };
   }
@@ -228,6 +240,47 @@ export default class BetterAutoLinkerPlugin extends Plugin {
   }
 
   /**
+   * One run-lock acquisition shared by every command entry (U-02/
+   * DRY-05): bodies run inside the guard or not at all; returns
+   * `undefined` when another run is already active (already noticed).
+   */
+  private async withRunGuard<T>(run: () => Promise<T>): Promise<T | undefined> {
+    if (!this.tryBeginRun()) {
+      return undefined;
+    }
+    try {
+      return await run();
+    } finally {
+      this.endRun();
+    }
+  }
+
+  /**
+   * Shared per-note argument object for scan and apply (U-13): the IO
+   * shells differ (vault.process + snapshot capture vs cachedRead),
+   * the matching inputs never do.
+   */
+  private noteArgs(
+    file: TFile,
+    bundle: IndexBundle,
+    content: string,
+    onlyTitles?: ReadonlySet<string>
+  ): ProcessNoteArgs {
+    return {
+      content,
+      entries: bundle.entries,
+      entriesByTitle: bundle.entriesByTitle,
+      preparedIndex: bundle.prepared,
+      settings: bundle.settings,
+      selfTitle: file.basename,
+      sourcePath: file.path,
+      frontmatterOptOut: this.frontmatterOptOut(file),
+      onlyTitles,
+      markdownTargetFor: bundle.markdownTargetFor,
+    };
+  }
+
+  /**
    * Atomically rewrites one note through {@link Vault.process} using the
    * index bundle built once per command run (rebuilding it per file made
    * vault runs quadratic). Matching always re-runs here on the current
@@ -246,19 +299,9 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     try {
       let result: ProcessNoteResult | null = null;
       await this.app.vault.process(file, (data: string): string => {
-        result = processNoteContent({
-          content: data,
-          entries: bundle.entries,
-          entriesByTitle: bundle.entriesByTitle,
-          preparedIndex: bundle.prepared,
-          settings: bundle.settings,
-          selfTitle: file.basename,
-          sourcePath: file.path,
-          frontmatterOptOut: this.frontmatterOptOut(file),
-          onlyTitles: options?.onlyTitles,
-          markdownTargetFor: (entryPath, sourcePath) =>
-            this.markdownTargetFor(entryPath, sourcePath),
-        });
+        result = processNoteContent(
+          this.noteArgs(file, bundle, data, options?.onlyTitles)
+        );
         const processed: ProcessNoteResult = result;
         if (processed.changed && options?.snapshot !== undefined) {
           captureSnapshotContent(options.snapshot, file.path, data);
@@ -290,18 +333,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
   ): Promise<ProcessNoteResult | null> {
     try {
       const content = await this.app.vault.cachedRead(file);
-      return processNoteContent({
-        content,
-        entries: bundle.entries,
-        entriesByTitle: bundle.entriesByTitle,
-        preparedIndex: bundle.prepared,
-        settings: bundle.settings,
-        selfTitle: file.basename,
-        sourcePath: file.path,
-        frontmatterOptOut: this.frontmatterOptOut(file),
-        markdownTargetFor: (entryPath, sourcePath) =>
-          this.markdownTargetFor(entryPath, sourcePath),
-      });
+      return processNoteContent(this.noteArgs(file, bundle, content));
     } catch (error) {
       console.error(`[better-auto-linker] Failed to scan ${file.path}:`, error);
       return null;
@@ -340,6 +372,15 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     const requestCancel = (): void => {
       state.cancelled = true;
     };
+    // Keyboard path (UX-05): Esc cancels the running scan/apply/undo
+    // between files. Runs hold the run lock with no modal open, so Esc
+    // cannot collide with a dialog dismissal; detach removes this.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        requestCancel();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
     const asElement = (value: unknown): HTMLElement | undefined =>
       value instanceof HTMLElement ? value : undefined;
     const targets = new Set<HTMLElement>();
@@ -355,6 +396,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     return {
       state,
       detach: (): void => {
+        document.removeEventListener('keydown', onKeyDown);
         for (const target of targets) {
           target.removeEventListener('click', requestCancel);
         }
@@ -401,6 +443,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       bundle.settings,
       bundle.duplicateTitles,
       bundle.prepared.ambiguousTerms,
+      dry.content.length * 2 > SNAPSHOT_MAX_BYTES,
       (selected) => {
         void this.applyActiveNote(activeFile, bundle, selected);
       }
@@ -413,10 +456,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     bundle: IndexBundle,
     onlyTitles: ReadonlySet<string> | undefined
   ): Promise<void> {
-    if (!this.tryBeginRun()) {
-      return;
-    }
-    try {
+    await this.withRunGuard(async (): Promise<void> => {
       const collector = createSnapshotCollector();
       const result = await this.processFile(file, bundle, {
         snapshot: collector,
@@ -436,9 +476,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
           (stored ? ' Use "Undo last auto-link run" to revert.' : '') +
           snapshotTruncationNote(collector, 'note')
       );
-    } finally {
-      this.endRun();
-    }
+    });
   }
 
   /**
@@ -490,6 +528,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         failedCount: preview.failedCount,
         ambiguousTerms: bundle.prepared.ambiguousTerms,
         duplicateTitles: bundle.duplicateTitles,
+        snapshotMayTruncate: preview.snapshotEstimateBytes > SNAPSHOT_MAX_BYTES,
       },
       (selectedFiles) => {
         void this.runVaultApply(selectedFiles, bundle);
@@ -508,15 +547,12 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     readonly rows: VaultPreviewRow[];
     readonly optedOutCount: number;
     readonly failedCount: number;
+    readonly snapshotEstimateBytes: number;
   } | null> {
-    if (!this.tryBeginRun()) {
-      return null;
-    }
-    try {
-      return await this.scanVaultUnlocked(files, bundle);
-    } finally {
-      this.endRun();
-    }
+    const preview = await this.withRunGuard(async () =>
+      this.scanVaultUnlocked(files, bundle)
+    );
+    return preview ?? null;
   }
 
   private async scanVaultUnlocked(
@@ -526,20 +562,22 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     readonly rows: VaultPreviewRow[];
     readonly optedOutCount: number;
     readonly failedCount: number;
+    readonly snapshotEstimateBytes: number;
   } | null> {
-    const progress = new Notice('Scanning vault for preview…', 0);
+    const progress = new Notice(`Scanning vault for preview…${CANCEL_HINT}`, 0);
     const watcher = this.watchNoticeCancel(progress);
     const rows: VaultPreviewRow[] = [];
     let optedOutCount = 0;
     let failedCount = 0;
     let scanned = 0;
+    let snapshotEstimateBytes = 0;
     try {
       for (const [index, file] of files.entries()) {
         if (watcher.state.cancelled) {
           break;
         }
         progress.setMessage(
-          `Scanning vault for preview… (${index + 1}/${files.length})`
+          `Scanning vault for preview… (${index + 1}/${files.length})${CANCEL_HINT}`
         );
         scanned = index + 1;
         const result = await this.scanNote(file, bundle);
@@ -553,6 +591,10 @@ export default class BetterAutoLinkerPlugin extends Plugin {
             linksCreated: result.linksCreated,
             titles: [...new Set(result.details.map((d) => d.title))],
           });
+          // Undo-cap estimate (UX-06): the collector accounts
+          // pre-run bytes at length*2; the scanned post-link content
+          // slightly overestimates - the safe direction for a warning.
+          snapshotEstimateBytes += result.content.length * 2;
         }
       }
     } finally {
@@ -566,7 +608,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       );
       return null;
     }
-    return { rows, optedOutCount, failedCount };
+    return { rows, optedOutCount, failedCount, snapshotEstimateBytes };
   }
 
   /**
@@ -583,21 +625,16 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       new Notice('No notes selected — nothing applied.');
       return;
     }
-    if (!this.tryBeginRun()) {
-      return;
-    }
-    try {
+    await this.withRunGuard(async (): Promise<void> => {
       await this.runVaultApplyUnlocked(files, bundle);
-    } finally {
-      this.endRun();
-    }
+    });
   }
 
   private async runVaultApplyUnlocked(
     files: readonly TFile[],
     bundle: IndexBundle
   ): Promise<void> {
-    const progress = new Notice('Auto-linking vault…', 0);
+    const progress = new Notice(`Auto-linking vault…${CANCEL_HINT}`, 0);
     const watcher = this.watchNoticeCancel(progress);
     const collector = createSnapshotCollector();
     const failedPaths: string[] = [];
@@ -610,7 +647,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
           break;
         }
         progress.setMessage(
-          `Auto-linking vault… (${index + 1}/${files.length})`
+          `Auto-linking vault… (${index + 1}/${files.length})${CANCEL_HINT}`
         );
         const result = await this.processFile(file, bundle, {
           snapshot: collector,
@@ -679,14 +716,9 @@ export default class BetterAutoLinkerPlugin extends Plugin {
    * snapshot; failures stay queued for a retry and are named.
    */
   private async runUndo(): Promise<void> {
-    if (!this.tryBeginRun()) {
-      return;
-    }
-    try {
+    await this.withRunGuard(async (): Promise<void> => {
       await this.runUndoUnlocked();
-    } finally {
-      this.endRun();
-    }
+    });
   }
 
   private async runUndoUnlocked(): Promise<void> {
@@ -694,14 +726,18 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     if (snapshot === null || snapshot.contents.size === 0) {
       return;
     }
-    const progress = new Notice('Undoing last auto-link run…', 0);
+    const progress = new Notice(`Undoing last auto-link run…${CANCEL_HINT}`, 0);
+    const watcher = this.watchNoticeCancel(progress);
     const failedPaths: string[] = [];
     let restored = 0;
     const total = snapshot.contents.size;
     try {
       for (const [path, original] of [...snapshot.contents.entries()]) {
+        if (watcher.state.cancelled) {
+          break;
+        }
         progress.setMessage(
-          `Undoing last auto-link run… (${restored + failedPaths.length}/${total})`
+          `Undoing last auto-link run… (${restored + failedPaths.length}/${total})${CANCEL_HINT}`
         );
         const file = this.findFile(path);
         if (file === null) {
@@ -721,12 +757,17 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         }
       }
     } finally {
+      watcher.detach();
       progress.hide();
     }
     if (snapshot.contents.size === 0) {
       this.lastRunSnapshot = null;
     }
-    const summary = `Restored ${restored} note(s) to their pre-run state.`;
+    const stoppedPrefix =
+      watcher.state.cancelled && snapshot.contents.size > 0
+        ? `Stopped after ${restored}/${total} note(s). `
+        : '';
+    const summary = `${stoppedPrefix}Restored ${restored} note(s) to their pre-run state.`;
     if (failedPaths.length > 0) {
       const firstFailed = failedPaths[0] ?? 'unknown note';
       new Notice(
