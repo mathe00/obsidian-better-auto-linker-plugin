@@ -11,6 +11,7 @@ import {
   type NoteIndexEntry,
 } from './auto-linker';
 import { createDefaultSettings } from '../types';
+import { surfaceKey } from './matcher';
 import { prepareTitleIndex } from './matcher';
 
 const INDEX: NoteIndexEntry[] = [
@@ -131,6 +132,140 @@ describe('processNoteContent', () => {
       settings: { ...createDefaultSettings(), includeAliases: false },
     });
     expect(result.changed).toBe(false);
+  });
+
+  it('links learned aliases to the canonical title by default (H1)', () => {
+    const entries: NoteIndexEntry[] = [
+      {
+        title: 'Café',
+        path: 'Places/Café.md',
+        learnedAliases: ['coffeehouse'],
+      },
+    ];
+    const result = processNoteContent({
+      content: 'the coffeehouse is quiet',
+      entries,
+      settings: createDefaultSettings(),
+    });
+    expect(result.content).toBe('the [[Café|coffeehouse]] is quiet');
+  });
+
+  it('ignores learned aliases when includeLearnedAliases is off', () => {
+    const entries: NoteIndexEntry[] = [
+      {
+        title: 'Café',
+        path: 'Places/Café.md',
+        learnedAliases: ['coffeehouse'],
+      },
+    ];
+    const result = processNoteContent({
+      content: 'the coffeehouse is quiet',
+      entries,
+      settings: { ...createDefaultSettings(), includeLearnedAliases: false },
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('keeps learned aliases when frontmatter aliases are off (own toggle)', () => {
+    const entries: NoteIndexEntry[] = [
+      {
+        title: 'Café',
+        path: 'Places/Café.md',
+        aliases: ['Coffeehouse'],
+        learnedAliases: ['brew spot'],
+      },
+    ];
+    const result = processNoteContent({
+      content: 'the brew spot and coffeehouse',
+      entries,
+      settings: { ...createDefaultSettings(), includeAliases: false },
+    });
+    expect(result.content).toBe('the [[Café|brew spot]] and coffeehouse');
+  });
+
+  it('prefers an exact title over another note learned alias claiming it', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Project', path: 'A/Project.md' },
+      { title: 'Other', path: 'B/Other.md', learnedAliases: ['Project'] },
+    ];
+    const result = processNoteContent({
+      content: 'the Project plan',
+      entries,
+      settings: createDefaultSettings(),
+    });
+    expect(result.content).toBe('the [[Project]] plan');
+  });
+
+  it('prefers a frontmatter alias over a learned alias claiming the surface', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'Places/Café.md', aliases: ['coffeehouse'] },
+      {
+        title: 'Tea House',
+        path: 'Places/Tea House.md',
+        learnedAliases: ['coffeehouse'],
+      },
+    ];
+    const result = processNoteContent({
+      content: 'the coffeehouse is quiet',
+      entries,
+      settings: createDefaultSettings(),
+    });
+    expect(result.content).toBe('the [[Café|coffeehouse]] is quiet');
+  });
+
+  it('applies minimumTitleLength and ignoredTitles to learned aliases', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'Places/Café.md', learnedAliases: ['go'] },
+    ];
+    const tooShort = processNoteContent({
+      content: 'go there now',
+      entries,
+      settings: { ...createDefaultSettings(), minimumTitleLength: 3 },
+    });
+    expect(tooShort.changed).toBe(false);
+    const ignored = processNoteContent({
+      content: 'go there now',
+      entries,
+      settings: {
+        ...createDefaultSettings(),
+        ignoredTitles: ['go'],
+      },
+    });
+    expect(ignored.changed).toBe(false);
+  });
+
+  it('skips learned aliases inside the note itself (self-reference)', () => {
+    const entries: NoteIndexEntry[] = [
+      {
+        title: 'Café',
+        path: 'Places/Café.md',
+        learnedAliases: ['coffeehouse'],
+      },
+    ];
+    const result = processNoteContent({
+      content: 'welcome to the coffeehouse',
+      entries,
+      settings: createDefaultSettings(),
+      selfTitle: 'Café',
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('restricts created links to onlySurfaces (preview selections, UX-08)', () => {
+    const entries: NoteIndexEntry[] = [
+      {
+        title: 'Café',
+        path: 'Places/Café.md',
+        learnedAliases: ['coffeehouse', 'brew spot'],
+      },
+    ];
+    const result = processNoteContent({
+      content: 'the coffeehouse and brew spot',
+      entries,
+      settings: createDefaultSettings(),
+      onlySurfaces: new Set([surfaceKey('Café', 'coffeehouse', true)]),
+    });
+    expect(result.content).toBe('the [[Café|coffeehouse]] and brew spot');
   });
 
   it('links the frontmatter title property as a term', () => {

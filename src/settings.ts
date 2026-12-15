@@ -43,6 +43,7 @@ export interface SettingsHost {
 type BooleanSettingKey =
   | 'preserveCase'
   | 'includeAliases'
+  | 'includeLearnedAliases'
   | 'ignoreAccents'
   | 'skipSelfReferences'
   | 'skipHeadings'
@@ -77,6 +78,13 @@ const INCLUDE_ALIASES_DESCRIPTOR: ToggleDescriptor = {
   name: 'Include Aliases and Frontmatter Titles',
   desc: 'Also link frontmatter aliases (and the title property) of each note: typing an alias creates a link to the note, keeping the alias as display text.',
   apply: (settings, value) => ({ ...settings, includeAliases: value }),
+};
+
+const INCLUDE_LEARNED_ALIASES_DESCRIPTOR: ToggleDescriptor = {
+  key: 'includeLearnedAliases',
+  name: 'Learned Aliases from Existing Links',
+  desc: 'Also link display texts already used in links elsewhere in your vault: where a note writes [[Café|coffeehouse]], plain “coffeehouse” mentions can link to Café too. Learned at each run and shown in previews; exact titles and frontmatter aliases win collisions.',
+  apply: (settings, value) => ({ ...settings, includeLearnedAliases: value }),
 };
 
 const MATCHING_TOGGLE_DESCRIPTORS: readonly ToggleDescriptor[] = [
@@ -303,6 +311,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
 
     containerEl.createEl('h3', { text: 'Matching' });
     this.addToggleSetting(INCLUDE_ALIASES_DESCRIPTOR);
+    this.addToggleSetting(INCLUDE_LEARNED_ALIASES_DESCRIPTOR);
     this.addMinimumTitleLengthSetting();
     for (const descriptor of MATCHING_TOGGLE_DESCRIPTORS) {
       this.addToggleSetting(descriptor);

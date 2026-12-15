@@ -6,7 +6,7 @@
  * modules under `lib/` and is unit-tested without mocks.
  */
 
-import { MarkdownView, Notice, Plugin, TFile } from 'obsidian';
+import { MarkdownView, Notice, Plugin, TFile, parseLinktext } from 'obsidian';
 import {
   cloneSettings,
   createExcludedFolderPredicate,
@@ -20,6 +20,7 @@ import {
   processNoteContent,
   type NoteIndexEntry,
   type ProcessNoteArgs,
+  type ProcessedMatchDetail,
   type ProcessNoteResult,
 } from './lib/auto-linker';
 import {
@@ -31,7 +32,12 @@ import {
   type SnapshotCollector,
 } from './lib/snapshot';
 import { isAutoLinkOptOutValue } from './lib/opt-out';
-import type { PreparedTitleIndex } from './lib/matcher';
+import {
+  harvestLearnedAliases,
+  learnedAliasesByTitle,
+  type LearnedAliasRecord,
+} from './lib/learned-aliases';
+import { surfaceKey, type PreparedTitleIndex } from './lib/matcher';
 import { parseNoteFrontmatter } from './lib/note-metadata';
 import {
   ActiveNotePreviewModal,
@@ -60,6 +66,18 @@ interface IndexBundle {
   ) => string | undefined;
   /** Titles owned by more than one entry (duplicate basenames). */
   readonly duplicateTitles: readonly string[];
+  /**
+   * Selection keys of this run's learned surfaces (H1), used to report
+   * how many created links came from learned aliases. Empty when the
+   * learned-alias toggle is off.
+   */
+  readonly learnedSurfaceKeys: ReadonlySet<string>;
+  /**
+   * Eligible notes whose metadata-cache link list was unavailable at
+   * harvest time (recently created/renamed): their existing links
+   * could not teach aliases this run.
+   */
+  readonly unindexedCount: number;
 }
 
 /**
@@ -166,27 +184,85 @@ export default class BetterAutoLinkerPlugin extends Plugin {
    * deterministically (shallowest alphabetical path wins, after the
    * same-folder preference in the matcher pipeline).
    */
-  private buildIndex(): NoteIndexEntry[] {
-    return this.app.vault
+  private buildIndex(): {
+    readonly entries: NoteIndexEntry[];
+    readonly learnedSurfaceKeys: ReadonlySet<string>;
+    readonly unindexedCount: number;
+  } {
+    const files = this.app.vault
       .getMarkdownFiles()
       .filter((file) => !this.isExcluded(file.path))
-      .map((file) => {
-        const { aliases, frontmatterTitle } = parseNoteFrontmatter(
-          this.app.metadataCache.getFileCache(file)?.frontmatter
-        );
-        return {
-          title: file.basename,
-          path: file.path,
-          aliases,
-          frontmatterTitle,
-        };
-      })
       .sort((a, b) => a.path.localeCompare(b.path));
+    let entries: NoteIndexEntry[] = files.map((file) => {
+      const { aliases, frontmatterTitle } = parseNoteFrontmatter(
+        this.app.metadataCache.getFileCache(file)?.frontmatter
+      );
+      return {
+        title: file.basename,
+        path: file.path,
+        aliases,
+        frontmatterTitle,
+      };
+    });
+    if (!this.settings.includeLearnedAliases) {
+      return { entries, learnedSurfaceKeys: new Set(), unindexedCount: 0 };
+    }
+    // Learned-alias harvest (H1): existing links in eligible notes
+    // teach display surfaces. Destination resolution goes through the
+    // metadata cache (never a raw text scan), and only destinations
+    // that are themselves eligible entries may teach - an excluded
+    // note's vocabulary must not leak into linking elsewhere.
+    const entryPaths = new Set(entries.map((entry) => entry.path));
+    const records: LearnedAliasRecord[] = [];
+    let unindexedCount = 0;
+    for (const file of files) {
+      const links = this.app.metadataCache.getFileCache(file)?.links;
+      if (links === undefined) {
+        unindexedCount += 1;
+        continue;
+      }
+      for (const link of links) {
+        const parsed = parseLinktext(link.link);
+        const dest = this.app.metadataCache.getFirstLinkpathDest(
+          parsed.path,
+          file.path
+        );
+        if (dest === null || !entryPaths.has(dest.path)) {
+          continue;
+        }
+        records.push({
+          displayText: link.displayText,
+          sourcePath: file.path,
+          resolvedTitle: dest.basename,
+          resolvedPath: dest.path,
+          subpath: parsed.subpath,
+        });
+      }
+    }
+    const learned = harvestLearnedAliases(records, this.settings.ignoreAccents);
+    if (learned.length > 0) {
+      const byTitle = learnedAliasesByTitle(learned);
+      entries = entries.map((entry) => {
+        const surfaces = byTitle.get(entry.title);
+        return surfaces === undefined
+          ? entry
+          : { ...entry, learnedAliases: surfaces };
+      });
+    }
+    return {
+      entries,
+      learnedSurfaceKeys: new Set(
+        learned.map((alias) =>
+          surfaceKey(alias.title, alias.term, this.settings.ignoreAccents)
+        )
+      ),
+      unindexedCount,
+    };
   }
 
   /** Builds entries + compiled index once for a whole command run. */
   private buildBundle(): IndexBundle {
-    const entries = this.buildIndex();
+    const { entries, learnedSurfaceKeys, unindexedCount } = this.buildIndex();
     return {
       entries,
       entriesByTitle: groupEntriesByTitle(entries),
@@ -195,7 +271,25 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       markdownTargetFor: (entryPath, sourcePath) =>
         this.markdownTargetFor(entryPath, sourcePath),
       duplicateTitles: duplicateTitlesOf(entries),
+      learnedSurfaceKeys,
+      unindexedCount,
     };
+  }
+
+  /** How many of a result's links came from learned surfaces (H1 facts). */
+  private countLearnedLinks(
+    details: readonly ProcessedMatchDetail[],
+    bundle: IndexBundle
+  ): number {
+    if (bundle.learnedSurfaceKeys.size === 0) {
+      return 0;
+    }
+    const ignoreAccents = bundle.settings.ignoreAccents;
+    return details.filter((detail) =>
+      bundle.learnedSurfaceKeys.has(
+        surfaceKey(detail.title, detail.matchedText, ignoreAccents)
+      )
+    ).length;
   }
 
   /**
@@ -264,7 +358,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     file: TFile,
     bundle: IndexBundle,
     content: string,
-    onlyTitles?: ReadonlySet<string>
+    onlySurfaces?: ReadonlySet<string>
   ): ProcessNoteArgs {
     return {
       content,
@@ -275,7 +369,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       selfTitle: file.basename,
       sourcePath: file.path,
       frontmatterOptOut: this.frontmatterOptOut(file),
-      onlyTitles,
+      onlySurfaces,
       markdownTargetFor: bundle.markdownTargetFor,
     };
   }
@@ -293,14 +387,14 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     bundle: IndexBundle,
     options?: {
       readonly snapshot?: SnapshotCollector | undefined;
-      readonly onlyTitles?: ReadonlySet<string> | undefined;
+      readonly onlySurfaces?: ReadonlySet<string> | undefined;
     }
   ): Promise<ProcessNoteResult | null> {
     try {
       let result: ProcessNoteResult | null = null;
       await this.app.vault.process(file, (data: string): string => {
         result = processNoteContent(
-          this.noteArgs(file, bundle, data, options?.onlyTitles)
+          this.noteArgs(file, bundle, data, options?.onlySurfaces)
         );
         const processed: ProcessNoteResult = result;
         if (processed.changed && options?.snapshot !== undefined) {
@@ -444,23 +538,24 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       bundle.duplicateTitles,
       bundle.prepared.ambiguousTerms,
       dry.content.length * 2 > SNAPSHOT_MAX_BYTES,
+      this.countLearnedLinks(dry.details, bundle),
       (selected) => {
         void this.applyActiveNote(activeFile, bundle, selected);
       }
     ).open();
   }
 
-  /** Applies an active-note run (with optional per-title selection). */
+  /** Applies an active-note run (with optional per-surface selection). */
   private async applyActiveNote(
     file: TFile,
     bundle: IndexBundle,
-    onlyTitles: ReadonlySet<string> | undefined
+    onlySurfaces: ReadonlySet<string> | undefined
   ): Promise<void> {
     await this.withRunGuard(async (): Promise<void> => {
       const collector = createSnapshotCollector();
       const result = await this.processFile(file, bundle, {
         snapshot: collector,
-        onlyTitles,
+        onlySurfaces,
       });
       if (result === null) {
         new Notice('Auto Linker failed to read this note.');
@@ -529,6 +624,8 @@ export default class BetterAutoLinkerPlugin extends Plugin {
         ambiguousTerms: bundle.prepared.ambiguousTerms,
         duplicateTitles: bundle.duplicateTitles,
         snapshotMayTruncate: preview.snapshotEstimateBytes > SNAPSHOT_MAX_BYTES,
+        learnedLinkCount: preview.learnedLinkCount,
+        unindexedCount: bundle.unindexedCount,
       },
       (selectedFiles) => {
         void this.runVaultApply(selectedFiles, bundle);
@@ -548,6 +645,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     readonly optedOutCount: number;
     readonly failedCount: number;
     readonly snapshotEstimateBytes: number;
+    readonly learnedLinkCount: number;
   } | null> {
     const preview = await this.withRunGuard(async () =>
       this.scanVaultUnlocked(files, bundle)
@@ -563,6 +661,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     readonly optedOutCount: number;
     readonly failedCount: number;
     readonly snapshotEstimateBytes: number;
+    readonly learnedLinkCount: number;
   } | null> {
     const progress = new Notice(`Scanning vault for preview…${CANCEL_HINT}`, 0);
     const watcher = this.watchNoticeCancel(progress);
@@ -571,6 +670,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     let failedCount = 0;
     let scanned = 0;
     let snapshotEstimateBytes = 0;
+    let learnedLinkCount = 0;
     try {
       for (const [index, file] of files.entries()) {
         if (watcher.state.cancelled) {
@@ -595,6 +695,7 @@ export default class BetterAutoLinkerPlugin extends Plugin {
           // pre-run bytes at length*2; the scanned post-link content
           // slightly overestimates - the safe direction for a warning.
           snapshotEstimateBytes += result.content.length * 2;
+          learnedLinkCount += this.countLearnedLinks(result.details, bundle);
         }
       }
     } finally {
@@ -608,7 +709,13 @@ export default class BetterAutoLinkerPlugin extends Plugin {
       );
       return null;
     }
-    return { rows, optedOutCount, failedCount, snapshotEstimateBytes };
+    return {
+      rows,
+      optedOutCount,
+      failedCount,
+      snapshotEstimateBytes,
+      learnedLinkCount,
+    };
   }
 
   /**

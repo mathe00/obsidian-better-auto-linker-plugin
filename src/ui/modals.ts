@@ -15,6 +15,7 @@ import { Modal, type App, type TFile } from 'obsidian';
 import type { AutoLinkerSettings } from '../types';
 import type { ProcessedMatchDetail } from '../lib/auto-linker';
 import { buildLink } from '../lib/link-builder';
+import { surfaceKey } from '../lib/matcher';
 
 /** One changed note found by a dry-run vault scan. */
 export interface VaultPreviewRow {
@@ -161,21 +162,25 @@ export class VaultConfirmModal extends Modal {
 }
 
 /**
- * Preview for the active note: one checkbox per target title (all
- * checked), occurrence counts, and a sample of the text that would be
- * linked. Applying re-matches inside `vault.process` restricted to the
- * selected titles, so the preview can never write stale offsets.
+ * Preview for the active note: one checkbox per (title, surface) pair
+ * (all checked), occurrence counts, and a sample of the text that
+ * would be linked. Grouping by surface, not title alone (UX-08):
+ * frontmatter/learned aliases of one note are distinct surfaces the
+ * user may want to accept independently. Applying re-matches inside
+ * `vault.process` restricted to the selected surface keys, so the
+ * preview can never write stale offsets.
  */
 export class ActiveNotePreviewModal extends Modal {
   private readonly groups: Array<{
     readonly title: string;
+    readonly key: string;
     readonly count: number;
     readonly sample: string;
     readonly example: string;
   }>;
   private readonly selections: Array<{
     readonly box: HTMLInputElement;
-    readonly title: string;
+    readonly key: string;
   }> = [];
   private readonly duplicateTitles: ReadonlySet<string>;
   private readonly ambiguousTerms: readonly string[];
@@ -187,17 +192,23 @@ export class ActiveNotePreviewModal extends Modal {
     duplicateTitles: readonly string[],
     ambiguousTerms: readonly string[],
     private readonly snapshotMayTruncate: boolean,
+    private readonly learnedLinkCount: number,
     private readonly onApply: (selected: ReadonlySet<string>) => void
   ) {
     super(app);
     this.duplicateTitles = new Set(duplicateTitles);
     this.ambiguousTerms = ambiguousTerms;
-    const byTitle = new Map<
+    const bySurface = new Map<
       string,
-      { count: number; sample: string; example: string }
+      { title: string; count: number; sample: string; example: string }
     >();
     for (const detail of details) {
-      const group = byTitle.get(detail.title);
+      const key = surfaceKey(
+        detail.title,
+        detail.matchedText,
+        settings.ignoreAccents
+      );
+      const group = bySurface.get(key);
       if (group === undefined) {
         // Render the example with the REAL configured syntax (and the
         // real resolved target for markdown/qualified wikilinks), never
@@ -216,21 +227,24 @@ export class ActiveNotePreviewModal extends Modal {
             escapePipeForTable: detail.inTable,
           }
         );
-        byTitle.set(detail.title, {
+        bySurface.set(key, {
+          title: detail.title,
           count: 1,
           sample: detail.matchedText,
           example,
         });
       } else {
-        byTitle.set(detail.title, {
+        bySurface.set(key, {
+          title: group.title,
           count: group.count + 1,
           sample: group.sample,
           example: group.example,
         });
       }
     }
-    this.groups = [...byTitle.entries()].map(([title, group]) => ({
-      title,
+    this.groups = [...bySurface.entries()].map(([key, group]) => ({
+      title: group.title,
+      key,
       count: group.count,
       sample: group.sample,
       example: group.example,
@@ -252,6 +266,13 @@ export class ActiveNotePreviewModal extends Modal {
         text:
           'Warning: this note is large enough that the undo snapshot ' +
           'may exceed its size cap — the run may not be fully undoable.',
+      });
+    }
+    if (this.learnedLinkCount > 0) {
+      this.contentEl.createEl('p', {
+        text:
+          `${this.learnedLinkCount} link(s) come from learned aliases ` +
+          '(display text already used in existing links in this vault).',
       });
     }
     const duplicated = this.groups
@@ -286,7 +307,7 @@ export class ActiveNotePreviewModal extends Modal {
         `"${group.sample}" → ${group.example}` +
         ` (${group.count} occurrence(s))`;
       const box = createCheckboxRow(list, label);
-      this.selections.push({ box, title: group.title });
+      this.selections.push({ box, key: group.key });
     }
     const status = this.contentEl.createEl('p');
     const buttons = this.contentEl.createDiv();
@@ -297,7 +318,7 @@ export class ActiveNotePreviewModal extends Modal {
         const selected = new Set<string>();
         for (const selection of this.selections) {
           if (selection.box.checked) {
-            selected.add(selection.title);
+            selected.add(selection.key);
           }
         }
         if (selected.size === 0) {
@@ -343,6 +364,10 @@ export class VaultPreviewModal extends Modal {
       readonly duplicateTitles: readonly string[];
       /** Scan-time estimate says the undo snapshot may hit its cap (UX-06). */
       readonly snapshotMayTruncate: boolean;
+      /** Links that would come from learned aliases (H1). */
+      readonly learnedLinkCount: number;
+      /** Eligible notes Obsidian had not indexed yet at harvest (H1). */
+      readonly unindexedCount: number;
     },
     private readonly onApply: (selected: readonly TFile[]) => void
   ) {
@@ -402,6 +427,18 @@ export class VaultPreviewModal extends Modal {
       facts.push(
         'Warning: the undo snapshot may exceed its size cap — not every ' +
           'changed note can be restored afterwards.'
+      );
+    }
+    if (this.info.learnedLinkCount > 0) {
+      facts.push(
+        `${this.info.learnedLinkCount} link(s) come from learned aliases ` +
+          '(display text already used in existing links in this vault).'
+      );
+    }
+    if (this.info.unindexedCount > 0) {
+      facts.push(
+        `${this.info.unindexedCount} note(s) are not indexed by Obsidian ` +
+          'yet — learned aliases from them are unavailable this run.'
       );
     }
     // One fact per line (UX-09): the single-paragraph wall made the

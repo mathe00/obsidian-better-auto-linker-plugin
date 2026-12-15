@@ -73,6 +73,21 @@ export function termKey(term: string, ignoreAccents: boolean): string {
   return stripped.toLowerCase();
 }
 
+/**
+ * Selection key for one preview row: canonical title + matched surface,
+ * both normalized (UX-08: frontmatter/learned aliases of the same note
+ * are distinct surfaces and must be selectable independently, instead
+ * of collapsing into one title-keyed row). Shared by the preview modal
+ * (which builds keys) and the pipeline (which honours them).
+ */
+export function surfaceKey(
+  title: string,
+  surface: string,
+  ignoreAccents: boolean
+): string {
+  return `${termKey(title, ignoreAccents)}\u0000${termKey(surface, ignoreAccents)}`;
+}
+
 /** One prepared term: compiled pattern plus its resolution keys. */
 export interface PreparedTermPattern {
   /** Original term spelling (basename or alias as stored). */

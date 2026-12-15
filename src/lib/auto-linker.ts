@@ -8,6 +8,7 @@ import { splitFrontmatter } from './text';
 import {
   findTitleMatches,
   prepareTitleIndex,
+  surfaceKey,
   type MatchOptions,
   type PreparedTitleIndex,
   type PrepareIndexOptions,
@@ -25,6 +26,11 @@ export interface NoteIndexEntry {
   readonly aliases?: readonly string[] | undefined;
   /** Frontmatter `title` property, when the note declares one. */
   readonly frontmatterTitle?: string | undefined;
+  /**
+   * Surfaces learned from existing links to this note (`[[Title|alias]]`
+   * display texts harvested per run, roadmap H1).
+   */
+  readonly learnedAliases?: readonly string[] | undefined;
 }
 
 /**
@@ -92,6 +98,13 @@ export interface ProcessNoteArgs {
    */
   readonly onlyTitles?: ReadonlySet<string> | undefined;
   /**
+   * When set, only matches whose (title, surface) selection key is in
+   * this set are created (active-note preview selections, UX-08:
+   * surfaces of one title are selectable independently). Composes
+   * with {@link ProcessNoteArgs.onlyTitles} (both must pass).
+   */
+  readonly onlySurfaces?: ReadonlySet<string> | undefined;
+  /**
    * Optional markdown-target resolver (host-provided): converts the
    * resolved entry path into the vault-preferred markdown target
    * (shortest/relative/absolute, via `fileToLinktext`) for the note
@@ -150,13 +163,16 @@ export interface ProcessNoteResult {
 
 /**
  * Builds the flat term list for an index: every note's basename first,
- * then frontmatter `title`s, then aliases (when enabled). Order encodes
+ * then frontmatter `title`s, then frontmatter aliases (when enabled),
+ * then learned aliases (when enabled, roadmap H1). Order encodes
  * precedence for the prepared index's first-claimant-wins resolution:
- * an exact file name always beats another note's alias.
+ * an exact file name always beats another note's alias, and a learned
+ * surface (inferred) always loses to an authored one (frontmatter).
  */
 export function buildTitleTerms(
   entries: readonly NoteIndexEntry[],
-  includeAliases: boolean
+  includeAliases: boolean,
+  includeLearnedAliases = false
 ): TitleTerm[] {
   const terms: TitleTerm[] = [];
   for (const entry of entries) {
@@ -171,6 +187,16 @@ export function buildTitleTerms(
     }
     for (const entry of entries) {
       for (const alias of entry.aliases ?? []) {
+        const trimmed = alias.trim();
+        if (trimmed !== '') {
+          terms.push({ term: trimmed, title: entry.title });
+        }
+      }
+    }
+  }
+  if (includeLearnedAliases) {
+    for (const entry of entries) {
+      for (const alias of entry.learnedAliases ?? []) {
         const trimmed = alias.trim();
         if (trimmed !== '') {
           terms.push({ term: trimmed, title: entry.title });
@@ -216,7 +242,11 @@ export function prepareIndexForEntries(
   settings: AutoLinkerSettings
 ): PreparedTitleIndex {
   return prepareTitleIndex(
-    buildTitleTerms(entries, settings.includeAliases),
+    buildTitleTerms(
+      entries,
+      settings.includeAliases,
+      settings.includeLearnedAliases
+    ),
     matcherOptionsFromSettings(settings).prepare
   );
 }
@@ -269,6 +299,13 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
   if (args.onlyTitles !== undefined) {
     const wanted = args.onlyTitles;
     matches = matches.filter((match) => wanted.has(match.title));
+  }
+  if (args.onlySurfaces !== undefined) {
+    const wanted = args.onlySurfaces;
+    const ignoreAccents = args.settings.ignoreAccents;
+    matches = matches.filter((match) =>
+      wanted.has(surfaceKey(match.title, match.matchedText, ignoreAccents))
+    );
   }
   if (args.settings.firstOccurrenceOnly) {
     const seenTitles = new Set<string>();

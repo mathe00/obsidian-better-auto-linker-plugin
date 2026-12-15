@@ -44,6 +44,14 @@ export interface AutoLinkerSettings {
    */
   includeAliases: boolean;
   /**
+   * Also link display texts already used for a note in existing links
+   * (`[[Café|coffeehouse]]` elsewhere teaches "coffeehouse" → Café).
+   * Harvested fresh from Obsidian's link cache at command time and
+   * never persisted: no learned-alias store to go stale (renames and
+   * deletions are reflected on the next run automatically).
+   */
+  includeLearnedAliases: boolean;
+  /**
    * Shortest term (title or alias, original spelling) that may be linked,
    * in characters (code points, NFC). Guards against one-letter titles
    * linking every "a" in the vault. Range 1–10, default 2.
@@ -264,6 +272,7 @@ export function createDefaultSettings(): AutoLinkerSettings {
     skipSelfReferences: true,
     excludedFolders: [],
     includeAliases: true,
+    includeLearnedAliases: true,
     minimumTitleLength: 2,
     ignoredTitles: [],
     skipHeadings: false,
@@ -322,6 +331,10 @@ export function normalizePluginSettings(saved: unknown): AutoLinkerSettings {
       ? normalizeExcludedFolders(foldersCandidate)
       : defaults.excludedFolders,
     includeAliases: booleanOr('includeAliases', defaults.includeAliases),
+    includeLearnedAliases: booleanOr(
+      'includeLearnedAliases',
+      defaults.includeLearnedAliases
+    ),
     minimumTitleLength,
     ignoredTitles: Array.isArray(ignoredCandidate)
       ? normalizeIgnoredTitles(ignoredCandidate)

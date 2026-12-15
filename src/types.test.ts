@@ -165,6 +165,7 @@ describe('normalizePluginSettings', () => {
   it('defaults the v2.1 settings sensibly', () => {
     const defaults = createDefaultSettings();
     expect(defaults.includeAliases).toBe(true);
+    expect(defaults.includeLearnedAliases).toBe(true);
     expect(defaults.minimumTitleLength).toBe(2);
     expect(defaults.ignoredTitles).toEqual([]);
     expect(defaults.skipHeadings).toBe(false);
@@ -214,10 +215,12 @@ describe('normalizePluginSettings', () => {
   it('coerces malformed v2.1 booleans to defaults', () => {
     const result = normalizePluginSettings({
       includeAliases: 'yes',
+      includeLearnedAliases: 'yes',
       skipHeadings: 1,
       previewBeforeApply: null,
     });
     expect(result.includeAliases).toBe(true);
+    expect(result.includeLearnedAliases).toBe(true);
     expect(result.skipHeadings).toBe(false);
     expect(result.previewBeforeApply).toBe(true);
   });
