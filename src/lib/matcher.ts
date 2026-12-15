@@ -73,11 +73,6 @@ export function termKey(term: string, ignoreAccents: boolean): string {
   return stripped.toLowerCase();
 }
 
-/** Lowercase key alias kept for readability at self-reference call sites. */
-function titleKey(title: string, ignoreAccents: boolean): string {
-  return termKey(title, ignoreAccents);
-}
-
 /** One prepared term: compiled pattern plus its resolution keys. */
 export interface PreparedTermPattern {
   /** Original term spelling (basename or alias as stored). */
@@ -404,7 +399,7 @@ export function prepareTitleIndex(
       term,
       title,
       key,
-      titleKey: titleKey(title, options.ignoreAccents),
+      titleKey: termKey(title, options.ignoreAccents),
       normalizedLength: normalized.length,
       spaceless,
       foldedTerm: foldLayerText(normalized),
@@ -463,7 +458,7 @@ export function findTitleMatches(
 
   const selfKey =
     options.skipSelfReferences && options.selfTitle !== undefined
-      ? titleKey(options.selfTitle, options.ignoreAccents)
+      ? termKey(options.selfTitle, options.ignoreAccents)
       : undefined;
 
   const candidates: TitleMatch[] = [];

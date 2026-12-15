@@ -7,6 +7,8 @@
  * Pure functions only - no Obsidian or DOM imports.
  */
 
+import { escapeRegExp } from './text';
+
 /** Half-open character range `[start, end)` inside a text. */
 export interface TextRange {
   readonly start: number;
@@ -221,7 +223,7 @@ function toggleDelimitedRanges(
   const ranges: TextRange[] = [];
   let openStart: number | undefined;
   const tokenPattern = new RegExp(
-    `${escapeRegExpToken(open)}|${escapeRegExpToken(close)}`,
+    `${escapeRegExp(open)}|${escapeRegExp(close)}`,
     'gu'
   );
   for (const match of text.matchAll(tokenPattern)) {
@@ -244,11 +246,6 @@ function toggleDelimitedRanges(
     ranges.push({ start: openStart, end: text.length });
   }
   return ranges;
-}
-
-/** Escapes a literal delimiter for embedding in a RegExp source. */
-function escapeRegExpToken(token: string): string {
-  return token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** HTML comments `<!-- ... -->` (unterminated ones run to EOF). */

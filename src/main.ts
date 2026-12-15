@@ -6,8 +6,7 @@
  * modules under `lib/` and is unit-tested without mocks.
  */
 
-import { MarkdownView, Modal, Notice, Plugin, TFile } from 'obsidian';
-import { type App } from 'obsidian';
+import { MarkdownView, Modal, Notice, Plugin, TFile, type App } from 'obsidian';
 import {
   cloneSettings,
   createExcludedFolderPredicate,

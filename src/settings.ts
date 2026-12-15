@@ -9,12 +9,13 @@ import {
   Notice,
   PluginSettingTab,
   Setting,
+  type App,
+  type Plugin,
   type ButtonComponent,
   type DropdownComponent,
   type TextAreaComponent,
   type ToggleComponent,
 } from 'obsidian';
-import { type App } from 'obsidian';
 import {
   LINK_TYPES,
   MINIMUM_TITLE_LENGTH_MAX,
@@ -26,8 +27,17 @@ import {
   type AutoLinkerSettings,
   type LinkType,
 } from './types';
-// Type-only: avoids a runtime circular dependency with the entry point.
-import type BetterAutoLinkerPlugin from './main';
+/**
+ * What the tab needs from the plugin entry point (untangle U-14): the
+ * concrete plugin class stays in main.ts; the tab depends only on this
+ * structural host shape, breaking the type-only settings↔main cycle.
+ * The constructor still receives a real `Plugin` for the Obsidian base
+ * class (intersection below) - runtime behavior is unchanged.
+ */
+export interface SettingsHost {
+  settings: AutoLinkerSettings;
+  saveSettings(): Promise<void>;
+}
 
 /** Human labels for the link syntax dropdown. */
 const LINK_TYPE_LABELS: Record<LinkType, string> = {
@@ -77,11 +87,11 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
    */
   private lastSavedSettings: AutoLinkerSettings | null = null;
 
-  constructor(
-    app: App,
-    private readonly plugin: BetterAutoLinkerPlugin
-  ) {
+  private readonly host: SettingsHost;
+
+  constructor(app: App, plugin: Plugin & SettingsHost) {
     super(app, plugin);
+    this.host = plugin;
   }
 
   /**
@@ -138,20 +148,20 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
     // snapshot by spreading `plugin.settings`, so a queued-but-unassigned
     // snapshot would let a later handler spread stale state and silently
     // lost-update the earlier change.
-    const previous = this.plugin.settings;
+    const previous = this.host.settings;
     this.lastSavedSettings ??= previous;
-    this.plugin.settings = settings;
+    this.host.settings = settings;
     const run = async (): Promise<boolean> => {
-      const toSave = this.plugin.settings;
+      const toSave = this.host.settings;
       try {
-        await this.plugin.saveSettings();
+        await this.host.saveSettings();
         this.lastSavedSettings = toSave;
         return true;
       } catch (error) {
         console.error('[better-auto-linker] Failed to save settings:', error);
-        if (this.plugin.settings === settings) {
+        if (this.host.settings === settings) {
           const rollbackTarget = this.lastSavedSettings ?? previous;
-          this.plugin.settings = rollbackTarget;
+          this.host.settings = rollbackTarget;
           this.syncControlsFromSettings();
           new Notice(
             'Settings could not be saved — your previous settings were restored. See the console for details.'
@@ -179,7 +189,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
    * controls' change handlers, and focus stays where it is.
    */
   private syncControlsFromSettings(): void {
-    const settings = this.plugin.settings;
+    const settings = this.host.settings;
     this.linkTypeDropdown?.setValue(settings.linkType);
     this.preserveCaseToggle
       ?.setValue(settings.preserveCase)
@@ -207,13 +217,13 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
           dropdown.addOption(linkType, LINK_TYPE_LABELS[linkType]);
         }
         return dropdown
-          .setValue(this.plugin.settings.linkType)
+          .setValue(this.host.settings.linkType)
           .onChange((value) => {
             if (!isLinkType(value)) {
               return;
             }
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               linkType: value,
             });
             // Preserve Case has no effect under simple wikilinks: mirror
@@ -232,11 +242,11 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         this.preserveCaseToggle = toggle;
         return toggle
-          .setValue(this.plugin.settings.preserveCase)
-          .setDisabled(this.plugin.settings.linkType === 'simple-wikilink')
+          .setValue(this.host.settings.preserveCase)
+          .setDisabled(this.host.settings.linkType === 'simple-wikilink')
           .onChange((value) => {
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               preserveCase: value,
             });
           });
@@ -252,10 +262,10 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         this.includeAliasesToggle = toggle;
         return toggle
-          .setValue(this.plugin.settings.includeAliases)
+          .setValue(this.host.settings.includeAliases)
           .onChange((value) => {
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               includeAliases: value,
             });
           });
@@ -278,7 +288,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
           dropdown.addOption(String(length), String(length));
         }
         return dropdown
-          .setValue(String(this.plugin.settings.minimumTitleLength))
+          .setValue(String(this.host.settings.minimumTitleLength))
           .onChange((value) => {
             const parsed = Number.parseInt(value, 10);
             if (
@@ -289,7 +299,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
               return;
             }
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               minimumTitleLength: parsed,
             });
           });
@@ -305,10 +315,10 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         this.ignoreAccentsToggle = toggle;
         return toggle
-          .setValue(this.plugin.settings.ignoreAccents)
+          .setValue(this.host.settings.ignoreAccents)
           .onChange((value) => {
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               ignoreAccents: value,
             });
           });
@@ -322,10 +332,10 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         this.skipSelfReferencesToggle = toggle;
         return toggle
-          .setValue(this.plugin.settings.skipSelfReferences)
+          .setValue(this.host.settings.skipSelfReferences)
           .onChange((value) => {
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               skipSelfReferences: value,
             });
           });
@@ -339,10 +349,10 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         this.skipHeadingsToggle = toggle;
         return toggle
-          .setValue(this.plugin.settings.skipHeadings)
+          .setValue(this.host.settings.skipHeadings)
           .onChange((value) => {
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               skipHeadings: value,
             });
           });
@@ -358,10 +368,10 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         this.firstOccurrenceToggle = toggle;
         return toggle
-          .setValue(this.plugin.settings.firstOccurrenceOnly)
+          .setValue(this.host.settings.firstOccurrenceOnly)
           .onChange((value) => {
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               firstOccurrenceOnly: value,
             });
           });
@@ -377,10 +387,10 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         this.previewToggle = toggle;
         return toggle
-          .setValue(this.plugin.settings.previewBeforeApply)
+          .setValue(this.host.settings.previewBeforeApply)
           .onChange((value) => {
             void this.persistSettings({
-              ...this.plugin.settings,
+              ...this.host.settings,
               previewBeforeApply: value,
             });
           });
@@ -397,7 +407,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
         this.excludedFoldersText = text;
         text
           .setPlaceholder('Archive\nTemplates/Subfolder')
-          .setValue(this.plugin.settings.excludedFolders.join('\n'))
+          .setValue(this.host.settings.excludedFolders.join('\n'))
           .onChange((value) => {
             this.scheduleExcludedFoldersSave(value);
           });
@@ -444,14 +454,12 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
     }
     const text = this.pendingExcludedText;
     const folders = parseExcludedFoldersText(text);
-    if (
-      folders.join('\n') === this.plugin.settings.excludedFolders.join('\n')
-    ) {
+    if (folders.join('\n') === this.host.settings.excludedFolders.join('\n')) {
       this.pendingExcludedText = null;
       return;
     }
     void this.persistSettings({
-      ...this.plugin.settings,
+      ...this.host.settings,
       excludedFolders: folders,
     }).then((saved) => {
       if (this.pendingExcludedText !== text) {
@@ -480,7 +488,7 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
         this.ignoredTitlesText = text;
         text
           .setPlaceholder('TODO\nIntroduction')
-          .setValue(this.plugin.settings.ignoredTitles.join('\n'))
+          .setValue(this.host.settings.ignoredTitles.join('\n'))
           .onChange((value) => {
             this.scheduleIgnoredTitlesSave(value);
           });
@@ -514,12 +522,12 @@ export class AutoLinkerSettingTab extends PluginSettingTab {
     }
     const text = this.pendingIgnoredText;
     const titles = parseIgnoredTitlesText(text);
-    if (titles.join('\n') === this.plugin.settings.ignoredTitles.join('\n')) {
+    if (titles.join('\n') === this.host.settings.ignoredTitles.join('\n')) {
       this.pendingIgnoredText = null;
       return;
     }
     void this.persistSettings({
-      ...this.plugin.settings,
+      ...this.host.settings,
       ignoredTitles: titles,
     }).then((saved) => {
       if (this.pendingIgnoredText !== text) {
