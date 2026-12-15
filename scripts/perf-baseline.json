@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "name": "dense",
+      "terms": 1000,
+      "perNoteMsMedian": 0.67,
+      "links": 525
+    },
+    {
+      "name": "dense",
+      "terms": 10000,
+      "perNoteMsMedian": 0.728,
+      "links": 541
+    },
+    {
+      "name": "sparse",
+      "terms": 1000,
+      "perNoteMsMedian": 0.411,
+      "links": 40
+    },
+    {
+      "name": "sparse",
+      "terms": 10000,
+      "perNoteMsMedian": 0.571,
+      "links": 40
+    }
+  ]
+}
