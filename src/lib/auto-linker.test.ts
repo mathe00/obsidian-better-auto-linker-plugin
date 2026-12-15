@@ -520,6 +520,46 @@ describe('processNoteContent', () => {
     expect(result.changed).toBe(false);
   });
 
+  it('retries after a broken angle destination to a nested valid link (judge R3 R3A-01)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    const result = processNoteContent({
+      content: '[x](<broken [y](<Places/Café.md>) cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(result.changed).toBe(false);
+  });
+
+  it('does not linkify inside balanced-bracket link labels (judge R3 R3A-02)', () => {
+    const settings = createDefaultSettings();
+    const inLabel = processNoteContent({
+      content: '[Café [x] y](dest) plain',
+      entries: INDEX,
+      settings,
+    });
+    expect(inLabel.changed).toBe(false);
+    const inDest = processNoteContent({
+      content: '[a [b] c](Café) plain cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(inDest.content).toBe('[a [b] c](Café) plain [[Café|cafe]]');
+  });
+
+  it('scans many matches on one line in linear time (judge R3 T2)', () => {
+    const start = performance.now();
+    const result = processNoteContent({
+      content: 'cafe '.repeat(20_000),
+      entries: INDEX,
+      settings: createDefaultSettings(),
+    });
+    expect(performance.now() - start).toBeLessThan(2500);
+    expect(result.linksCreated).toBe(20_000);
+  });
+
   it('counts an existing section link as the first occurrence (S1)', () => {
     const entries: NoteIndexEntry[] = [
       { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },

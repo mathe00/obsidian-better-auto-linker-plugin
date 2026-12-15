@@ -166,12 +166,14 @@ function wikilinkRanges(text: string): TextRange[] {
  * Markdown links and images: `[label](target)` / `![alt](target)`.
  * Cursor-driven linear scan (security audit S-02): the equivalent regex
  * re-scans to end-of-line for every unmatched `[`, which is quadratic on
- * inputs like `[`×N. Equivalence argument: a label ends at the FIRST `]`
- * (the pattern forbids `]` inside), so when the outer attempt fails at
- * that `]`, every `[` between the opener and it fails at the same `]` —
- * resuming after it cannot skip a match.
+ * inputs like `[`×N. Labels may contain BALANCED brackets (CommonMark
+ * link text, judge R3 R3A-02: `[a [b] c](dest)` is one link), so the
+ * label scan depth-counts to the matching `]`; nesting deeper than
+ * the cap fails fast (advance one char), keeping every attempt
+ * bounded and the scan linear on crafted bracket floods.
  */
 function markdownLinkRanges(text: string): TextRange[] {
+  const MAX_LABEL_DEPTH = 8;
   const ranges: TextRange[] = [];
   let cursor = 0;
   while (cursor < text.length) {
@@ -179,16 +181,29 @@ function markdownLinkRanges(text: string): TextRange[] {
     if (open === -1) {
       break;
     }
+    let depth = 1;
     let labelEnd = open + 1;
-    while (
-      labelEnd < text.length &&
-      text.charAt(labelEnd) !== ']' &&
-      text.charAt(labelEnd) !== '\n'
-    ) {
+    while (labelEnd < text.length && text.charAt(labelEnd) !== '\n') {
+      const ch = text.charAt(labelEnd);
+      if (ch === '[') {
+        depth += 1;
+        if (depth > MAX_LABEL_DEPTH) {
+          break;
+        }
+      } else if (ch === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          break;
+        }
+      }
       labelEnd += 1;
     }
-    if (text.charAt(labelEnd) !== ']' || text.charAt(labelEnd + 1) !== '(') {
-      cursor = labelEnd + 1;
+    if (
+      depth !== 0 ||
+      text.charAt(labelEnd) !== ']' ||
+      text.charAt(labelEnd + 1) !== '('
+    ) {
+      cursor = open + 1;
       continue;
     }
     let targetEnd = labelEnd + 2;

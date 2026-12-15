@@ -75,6 +75,15 @@ describe('computeProtectedRanges', () => {
     expect(isProtected(strayComment, strayComment.indexOf('Café'))).toBe(false);
   });
 
+  it('protects balanced-bracket labels as one link (judge R3 R3A-02)', () => {
+    const text = '[a [b] c](dest) plain Café';
+    expect(isProtected(text, text.indexOf('dest'))).toBe(true);
+    expect(isProtected(text, text.indexOf('plain'))).toBe(false);
+    const titled = '[Café [x] y](dest) plain';
+    expect(isProtected(titled, titled.indexOf('Café'))).toBe(true);
+    expect(isProtected(titled, titled.indexOf('plain'))).toBe(false);
+  });
+
   it('protects markdown links and images', () => {
     const text = 'a [label](target.md) and ![alt](img.png)';
     expect(isProtected(text, text.indexOf('label'))).toBe(true);
