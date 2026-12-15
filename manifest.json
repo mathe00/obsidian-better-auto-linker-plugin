@@ -1,7 +1,7 @@
 {
   "id": "obsidian-better-auto-linker-plugin",
   "name": "Better Auto Linker",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "minAppVersion": "1.4.0",
   "description": "Automatically turn note titles mentioned in your notes into links.",
   "author": "mathe00",
