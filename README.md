@@ -4,7 +4,7 @@
 
 **Automatically turn plain-text note-title mentions into Obsidian links — alias-aware, accent-insensitive, preview-first and undoable.**
 
-[![Latest release](https://img.shields.io/github/v/release/mathe00/obsidian-better-auto-linker-plugin?style=flat-square)](https://github.com/mathe00/obsidian-better-auto-linker-plugin/releases)
+[![Latest release](https://img.shields.io/github/v/release/mathe00/obsidian-better-auto-linker-plugin?style=flat-square&cacheSeconds=300)](https://github.com/mathe00/obsidian-better-auto-linker-plugin/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Obsidian ≥ 1.4.0](https://img.shields.io/badge/Obsidian-%E2%89%A5%201.4.0-7c3aed?style=flat-square)](https://obsidian.md)
 
