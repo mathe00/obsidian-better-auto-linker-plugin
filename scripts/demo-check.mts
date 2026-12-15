@@ -22,7 +22,7 @@ import {
 } from '../src/lib/auto-linker';
 import {
   harvestLearnedAliases,
-  learnedAliasesByTitle,
+  learnedAliasesByPath,
   type LearnedAliasRecord,
 } from '../src/lib/learned-aliases';
 import { parseNoteFrontmatter } from '../src/lib/note-metadata';
@@ -164,9 +164,9 @@ function linkRecords(fixtures: readonly Fixture[]): LearnedAliasRecord[] {
 
 function buildEntries(fixtures: readonly Fixture[]): NoteIndexEntry[] {
   const learned = harvestLearnedAliases(linkRecords(fixtures), true);
-  const byTitle = learnedAliasesByTitle(learned);
+  const byPath = learnedAliasesByPath(learned);
   return fixtures.map((fixture) => {
-    const surfaces = byTitle.get(fixture.entry.title);
+    const surfaces = byPath.get(fixture.entry.path);
     return surfaces === undefined
       ? fixture.entry
       : { ...fixture.entry, learnedAliases: surfaces };

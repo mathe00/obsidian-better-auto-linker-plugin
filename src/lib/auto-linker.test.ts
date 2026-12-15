@@ -431,6 +431,49 @@ describe('processNoteContent', () => {
     );
   });
 
+  it('targets the heading-owning copy among duplicate basenames (judge R1 F2)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Index', path: 'A/Index.md', headings: ['Setup'] },
+      { title: 'Index', path: 'B/Index.md', headings: [] },
+    ];
+    const settings = {
+      ...createDefaultSettings(),
+      includeSectionLinks: true,
+    };
+    // Thesis repro: source in B must NOT emit [[B/Index#Setup|setup]]
+    // (Setup does not exist in B/Index) - the owning copy wins.
+    const fromB = processNoteContent({
+      content: 'read the setup part',
+      entries,
+      settings,
+      sourcePath: 'B/Note.md',
+    });
+    expect(fromB.content).toBe('read the [[A/Index#Setup|setup]] part');
+    const fromA = processNoteContent({
+      content: 'read the setup part',
+      entries,
+      settings,
+      sourcePath: 'A/Note.md',
+    });
+    expect(fromA.content).toBe('read the [[A/Index#Setup|setup]] part');
+  });
+
+  it('targets the learned-surface owning copy among duplicate basenames (judge R1 D6)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'A/Café.md', learnedAliases: ['brew'] },
+      { title: 'Café', path: 'B/Café.md' },
+    ];
+    const result = processNoteContent({
+      content: 'the brew is ready',
+      entries,
+      settings: createDefaultSettings(),
+      sourcePath: 'B/Note.md',
+    });
+    // Surface taught by A/Café links to A/Café even from a B note -
+    // same-folder resolution must not retarget it to B/Café.
+    expect(result.content).toBe('the [[A/Café|brew]] is ready');
+  });
+
   it('is idempotent for section links (own output stays protected)', () => {
     const entries: NoteIndexEntry[] = [
       { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },

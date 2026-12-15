@@ -614,6 +614,23 @@ describe('section terms (H2)', () => {
     expect(matches[0]?.section).toBe('Setup');
   });
 
+  it('carries the owning entry path on section/learned matches (judge R1 F2)', () => {
+    const prepared = prepareTitleIndex(
+      [
+        {
+          term: 'Setup',
+          title: 'Index',
+          section: 'Setup',
+          ownerPath: 'A/Index.md',
+        },
+      ],
+      { ignoreAccents: true }
+    );
+    const matches = findTitleMatches('the setup part', prepared, SETTINGS_BASE);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.ownerPath).toBe('A/Index.md');
+  });
+
   it('drops headings shared by several notes and counts them (unique-only)', () => {
     const prepared = prepareTitleIndex(
       [

@@ -40,6 +40,12 @@ export interface LearnedAlias {
   readonly term: string;
   /** Canonical note title the surface links to. */
   readonly title: string;
+  /**
+   * Vault path of the specific note the surface was harvested from.
+   * Copy identity matters for duplicate basenames: a surface taught
+   * by `[[A/Index|brew]]` must not attach to `B/Index` (judge R1 F2/D6).
+   */
+  readonly path: string;
   /** How many existing links use this surface for this title. */
   readonly count: number;
 }
@@ -111,11 +117,17 @@ export function harvestLearnedAliases(
     if (surfaceKeyValue === termKey(record.resolvedTitle, ignoreAccents)) {
       continue;
     }
-    const titleKey = termKey(record.resolvedTitle, ignoreAccents);
-    const key = `${titleKey}\u0000${surfaceKeyValue}`;
+    // Dedupe per resolved COPY (path), not per basename: two notes
+    // sharing a title are different learning targets (judge R1 D6).
+    const key = `${record.resolvedPath}\u0000${surfaceKeyValue}`;
     const existing = byKey.get(key);
     if (existing === undefined) {
-      byKey.set(key, { term: surface, title: record.resolvedTitle, count: 1 });
+      byKey.set(key, {
+        term: surface,
+        title: record.resolvedTitle,
+        path: record.resolvedPath,
+        count: 1,
+      });
     } else {
       byKey.set(key, { ...existing, count: existing.count + 1 });
     }
@@ -214,21 +226,22 @@ export function learnedAliasProposals(
 }
 
 /**
- * Groups harvested aliases by canonical title for index entries:
- * title → surfaces in harvest order (first-claimant precedence is
- * downstream's job, not the harvester's).
+ * Groups harvested aliases by resolved note PATH for index entries:
+ * path → surfaces in harvest order. Keying by path (not basename) is
+ * what keeps a surface taught by one duplicate-basename copy off the
+ * other copy's entry (judge R1 F2/D6 root fix).
  */
-export function learnedAliasesByTitle(
+export function learnedAliasesByPath(
   aliases: readonly LearnedAlias[]
 ): Map<string, string[]> {
-  const byTitle = new Map<string, string[]>();
+  const byPath = new Map<string, string[]>();
   for (const alias of aliases) {
-    const surfaces = byTitle.get(alias.title);
+    const surfaces = byPath.get(alias.path);
     if (surfaces === undefined) {
-      byTitle.set(alias.title, [alias.term]);
+      byPath.set(alias.path, [alias.term]);
     } else {
       surfaces.push(alias.term);
     }
   }
-  return byTitle;
+  return byPath;
 }

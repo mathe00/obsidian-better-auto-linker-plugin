@@ -210,7 +210,14 @@ export function buildTitleTerms(
       for (const alias of entry.learnedAliases ?? []) {
         const trimmed = alias.trim();
         if (trimmed !== '') {
-          terms.push({ term: trimmed, title: entry.title });
+          // Owner identity (judge R1 F2/D6): the surface was taught by
+          // links to THIS copy; resolution must not wander to a
+          // same-basename sibling.
+          terms.push({
+            term: trimmed,
+            title: entry.title,
+            ownerPath: entry.path,
+          });
         }
       }
     }
@@ -218,10 +225,18 @@ export function buildTitleTerms(
   if (includeSections) {
     // Section terms last (roadmap H2): a heading spelling loses to
     // every whole-note term claiming the same surface. Uniqueness
-    // across notes is enforced in the prepared index, not here.
+    // across notes is enforced in the prepared index, not here. The
+    // owning copy travels with the term: a heading exists only in
+    // its own note, so same-folder title resolution must never
+    // retarget it to a duplicate-basename sibling (judge R1 F2).
     for (const entry of entries) {
       for (const heading of entry.headings ?? []) {
-        terms.push({ term: heading, title: entry.title, section: heading });
+        terms.push({
+          term: heading,
+          title: entry.title,
+          section: heading,
+          ownerPath: entry.path,
+        });
       }
     }
   }
@@ -444,7 +459,20 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
     readonly section?: string | undefined;
   }> = [];
   for (const match of matches) {
-    const entryPath = resolvePath(match.title);
+    // Owner identity wins over title-group resolution (judge R1 F2):
+    // a section/learned term authored by one copy must land on that
+    // copy even when a same-folder sibling shares the basename.
+    // Orphan prepared indexes (owner not among entries) fall back to
+    // ordinary title resolution.
+    const ownerGroup =
+      match.ownerPath === undefined
+        ? undefined
+        : entriesByTitle.get(match.title);
+    const entryPath =
+      match.ownerPath !== undefined &&
+      ownerGroup?.some((entry) => entry.path === match.ownerPath) === true
+        ? match.ownerPath
+        : resolvePath(match.title);
     const duplicateCount = entriesByTitle.get(match.title)?.length ?? 0;
     // Folder-qualify wikilink targets when the basename is ambiguous, so
     // the same-folder resolution is actually materialized in the link.

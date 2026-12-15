@@ -35,7 +35,7 @@ import { isAutoLinkOptOutValue } from './lib/opt-out';
 import {
   harvestLearnedAliases,
   learnedAliasProposals,
-  learnedAliasesByTitle,
+  learnedAliasesByPath,
   type LearnedAlias,
   type LearnedAliasRecord,
 } from './lib/learned-aliases';
@@ -262,9 +262,9 @@ export default class BetterAutoLinkerPlugin extends Plugin {
     // consumes it regardless of the linking toggle), but surfaces
     // attach to entries - and thus to matching - only when enabled.
     if (this.settings.includeLearnedAliases && learned.length > 0) {
-      const byTitle = learnedAliasesByTitle(learned);
+      const byPath = learnedAliasesByPath(learned);
       entries = entries.map((entry) => {
-        const surfaces = byTitle.get(entry.title);
+        const surfaces = byPath.get(entry.path);
         return surfaces === undefined
           ? entry
           : { ...entry, learnedAliases: surfaces };

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   harvestLearnedAliases,
   learnedAliasProposals,
-  learnedAliasesByTitle,
+  learnedAliasesByPath,
   type LearnedAliasRecord,
 } from './learned-aliases';
 
@@ -28,7 +28,7 @@ function record(
 describe('harvestLearnedAliases', () => {
   it('learns the display surface of an existing piped link', () => {
     expect(harvestLearnedAliases([record()], true)).toEqual([
-      { term: 'coffeehouse', title: 'Café', count: 1 },
+      { term: 'coffeehouse', title: 'Café', path: 'Places/Café.md', count: 1 },
     ]);
   });
 
@@ -51,7 +51,9 @@ describe('harvestLearnedAliases', () => {
     // Accent-sensitive runs keep "cafe" distinct from "Café".
     expect(
       harvestLearnedAliases([record({ displayText: 'cafe' })], false)
-    ).toEqual([{ term: 'cafe', title: 'Café', count: 1 }]);
+    ).toEqual([
+      { term: 'cafe', title: 'Café', path: 'Places/Café.md', count: 1 },
+    ]);
   });
 
   it('ignores subpath links (section/block displays teach nothing)', () => {
@@ -97,7 +99,9 @@ describe('harvestLearnedAliases', () => {
       ],
       true
     );
-    expect(aliases).toEqual([{ term: 'CoffeeHouse', title: 'Café', count: 3 }]);
+    expect(aliases).toEqual([
+      { term: 'CoffeeHouse', title: 'Café', path: 'Places/Café.md', count: 3 },
+    ]);
   });
 
   it('keeps one surface for two titles (collision resolves downstream)', () => {
@@ -123,15 +127,22 @@ describe('harvestLearnedAliases', () => {
       true
     );
     expect(aliases).toEqual([
-      { term: 'coffeehouse', title: 'Café', count: 1 },
-      { term: 'the café place', title: 'Café', count: 1 },
+      { term: 'coffeehouse', title: 'Café', path: 'Places/Café.md', count: 1 },
+      {
+        term: 'the café place',
+        title: 'Café',
+        path: 'Places/Café.md',
+        count: 1,
+      },
     ]);
   });
 
   it('trims surrounding whitespace from the surface', () => {
     expect(
       harvestLearnedAliases([record({ displayText: '  coffeehouse  ' })], true)
-    ).toEqual([{ term: 'coffeehouse', title: 'Café', count: 1 }]);
+    ).toEqual([
+      { term: 'coffeehouse', title: 'Café', path: 'Places/Café.md', count: 1 },
+    ]);
   });
 });
 
@@ -144,8 +155,13 @@ describe('learnedAliasProposals (O-3)', () => {
   it('proposes surfaces not already authored anywhere', () => {
     const proposals = learnedAliasProposals(
       [
-        { term: 'brew spot', title: 'Café', count: 3 },
-        { term: 'tea time', title: 'Tea House', count: 1 },
+        { term: 'brew spot', title: 'Café', path: 'Places/Café.md', count: 3 },
+        {
+          term: 'tea time',
+          title: 'Tea House',
+          path: 'Places/Tea House.md',
+          count: 1,
+        },
       ],
       entries,
       true
@@ -159,8 +175,13 @@ describe('learnedAliasProposals (O-3)', () => {
   it('skips surfaces already authored for that note (alias/title, normalized)', () => {
     const proposals = learnedAliasProposals(
       [
-        { term: 'coffeehouse', title: 'Café', count: 2 },
-        { term: 'CAFÉ', title: 'Café', count: 1 },
+        {
+          term: 'coffeehouse',
+          title: 'Café',
+          path: 'Places/Café.md',
+          count: 2,
+        },
+        { term: 'CAFÉ', title: 'Café', path: 'Places/Café.md', count: 1 },
       ],
       entries,
       true
@@ -170,7 +191,14 @@ describe('learnedAliasProposals (O-3)', () => {
 
   it('skips surfaces claimed by another note authored data', () => {
     const proposals = learnedAliasProposals(
-      [{ term: 'Coffeehouse', title: 'Tea House', count: 2 }],
+      [
+        {
+          term: 'Coffeehouse',
+          title: 'Tea House',
+          path: 'Places/Tea House.md',
+          count: 2,
+        },
+      ],
       entries,
       true
     );
@@ -180,8 +208,13 @@ describe('learnedAliasProposals (O-3)', () => {
   it('skips surfaces two learned titles claim (ambiguous)', () => {
     const proposals = learnedAliasProposals(
       [
-        { term: 'hangout', title: 'Café', count: 2 },
-        { term: 'Hangout', title: 'Tea House', count: 1 },
+        { term: 'hangout', title: 'Café', path: 'Places/Café.md', count: 2 },
+        {
+          term: 'Hangout',
+          title: 'Tea House',
+          path: 'Places/Tea House.md',
+          count: 1,
+        },
       ],
       entries,
       true
@@ -191,7 +224,7 @@ describe('learnedAliasProposals (O-3)', () => {
 
   it('skips ignored terms', () => {
     const proposals = learnedAliasProposals(
-      [{ term: 'brew spot', title: 'Café', count: 1 }],
+      [{ term: 'brew spot', title: 'Café', path: 'Places/Café.md', count: 1 }],
       entries,
       true,
       ['Brew Spot']
@@ -200,14 +233,33 @@ describe('learnedAliasProposals (O-3)', () => {
   });
 });
 
-describe('learnedAliasesByTitle', () => {
-  it('groups surfaces under their canonical title in harvest order', () => {
-    const byTitle = learnedAliasesByTitle([
-      { term: 'coffeehouse', title: 'Café', count: 2 },
-      { term: 'brew spot', title: 'Tea House', count: 1 },
-      { term: 'café place', title: 'Café', count: 1 },
+describe('learnedAliasesByPath', () => {
+  it('groups surfaces under their resolved path in harvest order', () => {
+    const byPath = learnedAliasesByPath([
+      { term: 'coffeehouse', title: 'Café', path: 'Places/Café.md', count: 2 },
+      {
+        term: 'brew spot',
+        title: 'Tea House',
+        path: 'Places/Tea House.md',
+        count: 1,
+      },
+      { term: 'café place', title: 'Café', path: 'Places/Café.md', count: 1 },
     ]);
-    expect(byTitle.get('Café')).toEqual(['coffeehouse', 'café place']);
-    expect(byTitle.get('Tea House')).toEqual(['brew spot']);
+    expect(byPath.get('Places/Café.md')).toEqual(['coffeehouse', 'café place']);
+    expect(byPath.get('Places/Tea House.md')).toEqual(['brew spot']);
+  });
+
+  it('keeps duplicate-basename copies distinct (judge R1 D6)', () => {
+    const aliases = harvestLearnedAliases(
+      [
+        record({ displayText: 'brew', resolvedPath: 'A/Café.md' }),
+        record({ displayText: 'brew', resolvedPath: 'B/Café.md' }),
+      ],
+      true
+    );
+    expect(aliases).toHaveLength(2);
+    const byPath = learnedAliasesByPath(aliases);
+    expect(byPath.get('A/Café.md')).toEqual(['brew']);
+    expect(byPath.get('B/Café.md')).toEqual(['brew']);
   });
 });

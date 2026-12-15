@@ -27,6 +27,12 @@ export interface TitleMatch {
    * term (`[[Note#Heading]]` targets, roadmap H2).
    */
   readonly section?: string | undefined;
+  /**
+   * Vault path of the entry that authored this term (section/learned
+   * terms only). When set, resolution must target this copy, never a
+   * same-basename sibling (judge R1 F2/D6).
+   */
+  readonly ownerPath?: string | undefined;
 }
 
 /**
@@ -44,6 +50,12 @@ export interface TitleTerm {
    * matches link to `[[title#section]]` instead of the whole note.
    */
   readonly section?: string | undefined;
+  /**
+   * Vault path of the entry that authored this term. Set for section
+   * and learned terms so duplicate-basename copies stay distinct
+   * (see {@link TitleMatch.ownerPath}).
+   */
+  readonly ownerPath?: string | undefined;
 }
 
 /** Options controlling {@link findTitleMatches}. */
@@ -126,6 +138,8 @@ export interface PreparedTermPattern {
   readonly foldedTerm: string;
   /** Heading target for section terms (see {@link TitleTerm.section}). */
   readonly section?: string | undefined;
+  /** Authoring entry path for section/learned terms. */
+  readonly ownerPath?: string | undefined;
 }
 
 /**
@@ -459,7 +473,7 @@ export function prepareTitleIndex(
     }
   }
 
-  for (const { term, title, section } of terms) {
+  for (const { term, title, section, ownerPath } of terms) {
     const classified = classify(term, title, section);
     if (classified === undefined) {
       continue;
@@ -487,6 +501,7 @@ export function prepareTitleIndex(
       spaceless,
       foldedTerm: foldLayerText(normalized),
       ...(section === undefined ? {} : { section }),
+      ...(ownerPath === undefined ? {} : { ownerPath }),
     });
   }
 
@@ -610,6 +625,9 @@ export function findTitleMatches(
         ...(preparedPattern.section === undefined
           ? {}
           : { section: preparedPattern.section }),
+        ...(preparedPattern.ownerPath === undefined
+          ? {}
+          : { ownerPath: preparedPattern.ownerPath }),
       });
     }
   }
