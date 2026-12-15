@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "perf:bench": "bun scripts/perf-bench.mts",
     "perf:check": "bun scripts/perf-bench.mts --check scripts/perf-baseline.json",
-    "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run build"
+    "demo:check": "bun scripts/demo-check.mts",
+    "check": "bun run typecheck && bun run lint && bun run format:check && bun run test && bun run demo:check && bun run build"
   },
   "keywords": [
     "obsidian",
