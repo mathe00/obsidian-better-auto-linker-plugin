@@ -8,7 +8,7 @@
  * Pure functions only - no Obsidian or DOM imports.
  */
 
-import { escapeRegExp, stripAccentsWithMap, type NormalizedText } from './text';
+import { stripAccentsWithMap, type NormalizedText } from './text';
 import { computeProtectedRanges } from './protected-ranges';
 import type { LinkType } from '../types';
 
@@ -96,8 +96,14 @@ export interface PreparedTermPattern {
    * and are boundary-checked per candidate instead of by lookaround.
    */
   readonly spaceless: boolean;
-  /** Global, case-insensitive pattern with Unicode boundaries. */
-  readonly pattern: RegExp;
+  /**
+   * Case-folded normalized term (see `foldCodePoint`): the literal the
+   * Aho-Corasick automaton built by {@link prepareTitleIndex} searches
+   * for. Its UTF-16 length always equals `normalizedLength` (folding is
+   * length-preserving by construction), so automaton offsets translate
+   * directly to search-layer offsets.
+   */
+  readonly foldedTerm: string;
 }
 
 /**
@@ -109,6 +115,82 @@ const SPACELESS_SCRIPT_CHAR =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 /** Unicode replacement for `\b` character class (single char test). */
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+/**
+ * Folds ONE code point to its Unicode simple-case-folding representative
+ * (what the regex `i` flag compares by), as a single code point of the
+ * same UTF-16 length. `toLowerCase` agrees except for: ſ (folds to s,
+ * lowercase keeps ſ), ς (final sigma, folds to σ), µ U+00B5 (folds to
+ * Greek μ), and İ U+0130 (no simple fold - kept as-is; its full fold is
+ * two code points and the regex never matches it against plain `i`).
+ * Context-sensitivity (final sigma after Σ) does not arise because
+ * folding is per code point, never per string.
+ */
+function foldCodePoint(codePoint: string): string {
+  if (codePoint === 'ſ') {
+    return 's';
+  }
+  if (codePoint === 'ς') {
+    return 'σ';
+  }
+  if (codePoint === 'µ') {
+    return 'μ';
+  }
+  if (codePoint === 'İ') {
+    return 'İ';
+  }
+  const lowered = codePoint.toLowerCase();
+  return lowered.length === codePoint.length ? lowered : codePoint;
+}
+
+/** Folds a whole search layer code point by code point (length-preserving). */
+function foldLayerText(text: string): string {
+  let folded = '';
+  for (const codePoint of text) {
+    folded += foldCodePoint(codePoint);
+  }
+  return folded;
+}
+
+/** Last code point before `index` (stepping over a surrogate pair), or ''. */
+function codePointBefore(text: string, index: number): string {
+  if (index <= 0) {
+    return '';
+  }
+  let at = index - 1;
+  const unit = text.charCodeAt(at);
+  if (unit >= 0xdc00 && unit <= 0xdfff && at > 0) {
+    at -= 1;
+  }
+  const codePoint = text.codePointAt(at);
+  return codePoint === undefined ? '' : String.fromCodePoint(codePoint);
+}
+
+/** Code point starting at `index`, or '' when out of range. */
+function codePointAfter(text: string, index: number): string {
+  if (index >= text.length) {
+    return '';
+  }
+  const codePoint = text.codePointAt(index);
+  return codePoint === undefined ? '' : String.fromCodePoint(codePoint);
+}
+
+/**
+ * Boundary rule for spaced-script terms - the manual equivalent of the
+ * lookarounds `(?<![\p{L}\p{N}_])` / `(?![\p{L}\p{N}_])`: a neighbouring
+ * word code point (either side) invalidates the match.
+ */
+function boundaryOk(
+  layerText: string,
+  normStart: number,
+  normEnd: number
+): boolean {
+  const isWord = (char: string): boolean => char !== '' && WORD_CHAR.test(char);
+  return (
+    !isWord(codePointBefore(layerText, normStart)) &&
+    !isWord(codePointAfter(layerText, normEnd))
+  );
+}
 
 /**
  * Boundary rule for spaceless-script terms: a neighbouring character
@@ -125,23 +207,73 @@ function spacelessBoundaryOk(
 ): boolean {
   const invalidates = (char: string): boolean =>
     char !== '' && WORD_CHAR.test(char) && !SPACELESS_SCRIPT_CHAR.test(char);
-  // Last code point before the match (stepping over a surrogate pair).
-  let before = '';
-  if (normStart > 0) {
-    let index = normStart - 1;
-    const unit = layerText.charCodeAt(index);
-    if (unit >= 0xdc00 && unit <= 0xdfff && index > 0) {
-      index -= 1;
+  return (
+    !invalidates(codePointBefore(layerText, normStart)) &&
+    !invalidates(codePointAfter(layerText, normEnd))
+  );
+}
+
+/**
+ * Aho-Corasick automaton over the folded terms (perf audit PERF-1):
+ * one linear pass over the folded layer finds every term occurrence,
+ * replacing a full regex scan per term per note (O(terms x text)).
+ * Transitions/failures/outputs are parallel arrays indexed by node;
+ * outputs hold indexes into the owning index's `patterns` array
+ * (including patterns reachable via failure links).
+ */
+export interface TitleAutomaton {
+  readonly transitions: ReadonlyArray<ReadonlyMap<string, number>>;
+  readonly failures: readonly number[];
+  readonly outputs: ReadonlyArray<readonly number[]>;
+}
+
+/** Builds the automaton for `patterns` (already in final sorted order). */
+function buildAutomaton(
+  patterns: readonly PreparedTermPattern[]
+): TitleAutomaton {
+  const transitions: Array<Map<string, number>> = [new Map<string, number>()];
+  const failures: number[] = [0];
+  const outputs: number[][] = [[]];
+  const newNode = (): number => {
+    transitions.push(new Map<string, number>());
+    failures.push(0);
+    outputs.push([]);
+    return transitions.length - 1;
+  };
+  patterns.forEach((pattern, patternIndex) => {
+    let node = 0;
+    for (let i = 0; i < pattern.foldedTerm.length; i += 1) {
+      const char = pattern.foldedTerm.charAt(i);
+      let next = transitions[node]?.get(char);
+      if (next === undefined) {
+        next = newNode();
+        transitions[node]?.set(char, next);
+      }
+      node = next;
     }
-    const codePoint = layerText.codePointAt(index);
-    before = codePoint === undefined ? '' : String.fromCodePoint(codePoint);
+    outputs[node]?.push(patternIndex);
+  });
+  // Breadth-first failure links; outputs inherit the failure node's.
+  const queue: number[] = [];
+  for (const child of transitions[0]?.values() ?? []) {
+    failures[child] = 0;
+    queue.push(child);
   }
-  let after = '';
-  if (normEnd < layerText.length) {
-    const codePoint = layerText.codePointAt(normEnd);
-    after = codePoint === undefined ? '' : String.fromCodePoint(codePoint);
+  for (const node of queue) {
+    for (const [char, child] of transitions[node] ?? []) {
+      let fallback = failures[node] ?? 0;
+      while (fallback !== 0 && !(transitions[fallback]?.has(char) ?? false)) {
+        fallback = failures[fallback] ?? 0;
+      }
+      failures[child] = transitions[fallback]?.get(char) ?? 0;
+      const inherited = outputs[failures[child] ?? 0] ?? [];
+      for (const patternIndex of inherited) {
+        outputs[child]?.push(patternIndex);
+      }
+      queue.push(child);
+    }
   }
-  return !invalidates(before) && !invalidates(after);
+  return { transitions, failures, outputs };
 }
 
 /** Precompiled title index, built once and reused for every note of a run. */
@@ -155,6 +287,8 @@ export interface PreparedTitleIndex {
    * of resolving it silently.
    */
   readonly ambiguousTerms: readonly string[];
+  /** Aho-Corasick automaton over `patterns`' folded terms (PERF-1). */
+  readonly automaton: TitleAutomaton;
 }
 
 /** Options for {@link prepareTitleIndex}. */
@@ -200,9 +334,6 @@ function buildSearchLayer(
   };
 }
 
-/** Unicode-safe replacement for `\b`: letters, digits and underscore count. */
-const WORD_CHARS_ONLY = '[\\p{L}\\p{N}_]';
-
 /**
  * Compiles a term list into a reusable index: normalizes every term,
  * drops empties, sub-minimum-length terms and ignored terms, resolves
@@ -247,7 +378,7 @@ export function prepareTitleIndex(
       term.includes('[[') ||
       term.includes(']]') ||
       /[\n\r]/u.test(title) ||
-      (options.linkType !== 'markdown' && /[\[\]|#^]/u.test(title))
+      (options.linkType !== 'markdown' && /[[\]|#^]/u.test(title))
     ) {
       continue;
     }
@@ -276,12 +407,7 @@ export function prepareTitleIndex(
       titleKey: titleKey(title, options.ignoreAccents),
       normalizedLength: normalized.length,
       spaceless,
-      pattern: new RegExp(
-        spaceless
-          ? escapeRegExp(normalized)
-          : `(?<!${WORD_CHARS_ONLY})${escapeRegExp(normalized)}(?!${WORD_CHARS_ONLY})`,
-        'gui'
-      ),
+      foldedTerm: foldLayerText(normalized),
     });
   }
 
@@ -292,7 +418,11 @@ export function prepareTitleIndex(
     return byLength !== 0 ? byLength : a.key.localeCompare(b.key);
   });
 
-  return { patterns, ambiguousTerms: ambiguous };
+  return {
+    patterns,
+    ambiguousTerms: ambiguous,
+    automaton: buildAutomaton(patterns),
+  };
 }
 
 /**
@@ -300,7 +430,8 @@ export function prepareTitleIndex(
  *
  * Pipeline:
  * 1. normalize (optional accent stripping, keeping the index map),
- * 2. match every prepared term longest-first with Unicode boundaries,
+ * 2. scan the folded layer once with the Aho-Corasick automaton,
+ *    applying Unicode boundary rules per occurrence,
  * 3. drop matches touching protected regions (code, links, math, comments),
  * 4. greedily keep non-overlapping matches (longest wins on ties).
  *
@@ -337,23 +468,52 @@ export function findTitleMatches(
 
   const candidates: TitleMatch[] = [];
 
-  for (const preparedPattern of prepared.patterns) {
-    // Skip the note's own title AND its aliases: both keys are its terms.
-    if (
-      selfKey !== undefined &&
-      (preparedPattern.titleKey === selfKey || preparedPattern.key === selfKey)
-    ) {
-      continue;
+  // One Aho-Corasick pass over the folded layer replaces a regex scan
+  // per term (PERF-1). Occurrences are emitted exactly as the old
+  // per-pattern global regexes emitted them: per-pattern greedy
+  // consumption (an accepted occurrence blocks overlapping starts of
+  // the SAME pattern until its end). Spaceless patterns consume on
+  // occurrence and are boundary-filtered afterwards (old order);
+  // spaced patterns fold the boundary into acceptance, so a boundary
+  // failure consumes nothing (old lookaround order).
+  const foldedLayer = foldLayerText(layer.text);
+  const { transitions, failures, outputs } = prepared.automaton;
+  const nextAllowedStart = new Array<number>(prepared.patterns.length).fill(0);
+  let state = 0;
+  for (let index = 0; index < foldedLayer.length; index += 1) {
+    const char = foldedLayer.charAt(index);
+    while (state !== 0 && !(transitions[state]?.has(char) ?? false)) {
+      state = failures[state] ?? 0;
     }
-
-    for (const match of layer.text.matchAll(preparedPattern.pattern)) {
-      const normStart = match.index;
-      const normEnd = normStart + match[0].length;
+    state = transitions[state]?.get(char) ?? 0;
+    for (const patternIndex of outputs[state] ?? []) {
+      const preparedPattern = prepared.patterns[patternIndex];
+      if (preparedPattern === undefined) {
+        continue;
+      }
+      // Skip the note's own title AND its aliases: both keys are its terms.
       if (
-        preparedPattern.spaceless &&
-        !spacelessBoundaryOk(layer.text, normStart, normEnd)
+        selfKey !== undefined &&
+        (preparedPattern.titleKey === selfKey ||
+          preparedPattern.key === selfKey)
       ) {
         continue;
+      }
+      const normEnd = index + 1;
+      const normStart = normEnd - preparedPattern.foldedTerm.length;
+      if (normStart < (nextAllowedStart[patternIndex] ?? 0)) {
+        continue;
+      }
+      if (preparedPattern.spaceless) {
+        nextAllowedStart[patternIndex] = normEnd;
+        if (!spacelessBoundaryOk(layer.text, normStart, normEnd)) {
+          continue;
+        }
+      } else {
+        if (!boundaryOk(layer.text, normStart, normEnd)) {
+          continue;
+        }
+        nextAllowedStart[patternIndex] = normEnd;
       }
 
       // Map back through the index map; identity when accents matter.
@@ -383,7 +543,9 @@ export function findTitleMatches(
   const protectedRanges = computeProtectedRanges(body, {
     skipHeadings: options.skipHeadings,
   });
-  protectedRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+  protectedRanges.sort((a, b) =>
+    a.start !== b.start ? a.start - b.start : a.end - b.end
+  );
   const mergedRanges: Array<{ start: number; end: number }> = [];
   for (const range of protectedRanges) {
     const last = mergedRanges[mergedRanges.length - 1];
@@ -398,7 +560,9 @@ export function findTitleMatches(
       mergedRanges.push({ start: range.start, end: range.end });
     }
   }
-  candidates.sort((a, b) => a.start - b.start || a.end - b.end);
+  candidates.sort((a, b) =>
+    a.start !== b.start ? a.start - b.start : a.end - b.end
+  );
   const usable: TitleMatch[] = [];
   let rangeIndex = 0;
   for (const candidate of candidates) {

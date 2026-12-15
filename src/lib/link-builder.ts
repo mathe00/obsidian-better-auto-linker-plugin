@@ -33,7 +33,7 @@ export function encodeLinkTarget(path: string): string {
  * and are not subject to this check.
  */
 export function hasUnsafeWikilinkTarget(value: string): boolean {
-  return /[\[\]|#^]|[\n\r]/u.test(value);
+  return /[[\]|#^\n\r]/u.test(value);
 }
 
 /** Escapes the characters that would end a markdown link label early. */

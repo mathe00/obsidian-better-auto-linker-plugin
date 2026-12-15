@@ -1,7 +1,13 @@
 /** Unit tests for the title matching engine. */
 
 import { describe, expect, it } from 'vitest';
-import { findTitleMatches, prepareTitleIndex } from './matcher';
+import {
+  findTitleMatches,
+  prepareTitleIndex,
+  type TitleMatch,
+} from './matcher';
+import { escapeRegExp, stripAccentsWithMap } from './text';
+import { computeProtectedRanges } from './protected-ranges';
 
 const SETTINGS_BASE = { ignoreAccents: true, skipSelfReferences: true };
 
@@ -246,6 +252,22 @@ describe('prepareTitleIndex', () => {
     expect(match('机器学习abc', ['机器学习'])).toHaveLength(0);
   });
 
+  it('gate prefilter preserves Unicode folding matches (PERF-1)', () => {
+    // ſ (U+017F) folds to s under Unicode simple case folding, so the
+    // regex matches "Stop". The token is gate-exotic, so the prefilter
+    // never skips it; the reverse direction (plain token, ſ in text)
+    // is covered by the layer-side fold correction.
+    const matches = match('Stop here now', ['ſtop']);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.matchedText).toBe('Stop');
+    const reversed = match('ſtop here now', ['stop']);
+    expect(reversed).toHaveLength(1);
+    expect(reversed[0]?.matchedText).toBe('ſtop');
+    // Greek μ (U+03BC) and micro sign µ (U+00B5) fold together.
+    const micro = match('the µ network', ['μ']);
+    expect(micro).toHaveLength(1);
+  });
+
   it('handles astral neighbours around spaceless titles (T-11)', () => {
     // Emoji (astral symbol, not a letter): does not invalidate.
     expect(match('😀机器学习', ['机器学习'])).toHaveLength(1);
@@ -322,5 +344,256 @@ describe('prepareTitleIndex', () => {
       { ignoreAccents: true, linkType: 'markdown' }
     );
     expect(prepared.patterns.map((p) => p.term)).toEqual(['clean']);
+  });
+});
+
+/**
+ * Differential parity for the Aho-Corasick engine (PERF-1): an
+ * independent reimplementation of the pre-AC per-term-regex pipeline
+ * (candidate generation + protection filter + overlap pass) must
+ * produce byte-identical matches on seeded token-soup corpora. The
+ * oracle deliberately duplicates the old logic - test independence
+ * beats DRY here (see dry-audit KEEP on test fixtures).
+ */
+describe('Aho-Corasick parity vs regex oracle', () => {
+  const ORACLE_WORD_CHAR = /[\p{L}\p{N}_]/u;
+  const ORACLE_SPACELESS =
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+  function oracleCodePointBefore(text: string, index: number): string {
+    if (index <= 0) {
+      return '';
+    }
+    let at = index - 1;
+    const unit = text.charCodeAt(at);
+    if (unit >= 0xdc00 && unit <= 0xdfff && at > 0) {
+      at -= 1;
+    }
+    const cp = text.codePointAt(at);
+    return cp === undefined ? '' : String.fromCodePoint(cp);
+  }
+  function oracleCodePointAfter(text: string, index: number): string {
+    if (index >= text.length) {
+      return '';
+    }
+    const cp = text.codePointAt(index);
+    return cp === undefined ? '' : String.fromCodePoint(cp);
+  }
+  function oracleSpacelessOk(
+    text: string,
+    start: number,
+    end: number
+  ): boolean {
+    const invalidates = (char: string): boolean =>
+      char !== '' &&
+      ORACLE_WORD_CHAR.test(char) &&
+      !ORACLE_SPACELESS.test(char);
+    return (
+      !invalidates(oracleCodePointBefore(text, start)) &&
+      !invalidates(oracleCodePointAfter(text, end))
+    );
+  }
+
+  function oracleMatches(
+    body: string,
+    terms: ReadonlyArray<{ term: string; title: string }>,
+    ignoreAccents: boolean
+  ): TitleMatch[] {
+    const layer = ignoreAccents
+      ? stripAccentsWithMap(body)
+      : { text: body, map: [] as number[] };
+    const claimed = new Map<string, string>();
+    const candidates: TitleMatch[] = [];
+    // Replicate production pattern order (dedup by key, then longest-first
+    // with key tie-break): candidate generation order decides equal
+    // start+length overlaps via sort stability, so the oracle must
+    // generate in the same order the old regex pipeline did.
+    const ordered: Array<{
+      normalized: string;
+      title: string;
+      key: string;
+    }> = [];
+    for (const { term, title } of terms) {
+      const normalized = ignoreAccents ? stripAccentsWithMap(term).text : term;
+      if (normalized.trim() === '') {
+        continue;
+      }
+      const key = normalized.toLowerCase();
+      if (claimed.has(key)) {
+        continue;
+      }
+      claimed.set(key, title);
+      ordered.push({ normalized, title, key });
+    }
+    ordered.sort((a, b) =>
+      a.normalized.length !== b.normalized.length
+        ? b.normalized.length - a.normalized.length
+        : a.key.localeCompare(b.key)
+    );
+    for (const { normalized, title } of ordered) {
+      const spaceless = ORACLE_SPACELESS.test(normalized);
+      const pattern = new RegExp(
+        spaceless
+          ? escapeRegExp(normalized)
+          : `(?<![\\p{L}\\p{N}_])${escapeRegExp(normalized)}(?![\\p{L}\\p{N}_])`,
+        'gui'
+      );
+      for (const m of layer.text.matchAll(pattern)) {
+        const normStart = m.index;
+        const normEnd = normStart + m[0].length;
+        if (spaceless && !oracleSpacelessOk(layer.text, normStart, normEnd)) {
+          continue;
+        }
+        const start = ignoreAccents
+          ? (layer.map[normStart] ?? normStart)
+          : normStart;
+        const end = ignoreAccents
+          ? normEnd >= layer.text.length
+            ? body.length
+            : (layer.map[normEnd] ?? body.length)
+          : normEnd;
+        candidates.push({
+          start,
+          end,
+          title,
+          matchedText: body.slice(start, end),
+        });
+      }
+    }
+    const ranges = computeProtectedRanges(body);
+    const usable = candidates.filter(
+      (c) => !ranges.some((r) => c.start < r.end && r.start < c.end)
+    );
+    usable.sort((a, b) =>
+      a.start !== b.start
+        ? a.start - b.start
+        : b.end - b.start - (a.end - a.start)
+    );
+    const selected: TitleMatch[] = [];
+    let lastEnd = -1;
+    for (const c of usable) {
+      if (c.start < lastEnd) {
+        continue;
+      }
+      selected.push(c);
+      lastEnd = c.end;
+    }
+    return selected;
+  }
+
+  it('produces identical matches on seeded token-soup corpora', () => {
+    let seed = 0xac2026;
+    const next = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(items: readonly T[]): T => {
+      const value = items[Math.floor(next() * items.length)];
+      // Unreachable with a well-formed pool; keeps noUncheckedIndexedAccess happy.
+      return value as T;
+    };
+    const TITLE_POOL = [
+      'Machine Learning',
+      'Learning',
+      'Café',
+      'cafe',
+      'ſtop',
+      'Stop',
+      'μ',
+      'µ',
+      '机器学习',
+      '深度学习',
+      '日本',
+      'Project X',
+      'aa',
+      'aaa',
+      'aa a',
+      'C++',
+      'naïve',
+      'Œuvre',
+      'ŒUVRE œuvre',
+      'Σigma',
+      'ςigma',
+    ];
+    const TOKENS = [
+      'the',
+      ' ',
+      'Machine',
+      'Learning',
+      'machine',
+      'cafe',
+      'Café',
+      'CAFÉ',
+      'ſtop',
+      'Stop',
+      'stop',
+      'µ',
+      'μ',
+      '机器',
+      '学习',
+      '深度',
+      '日本国',
+      'Project',
+      'X',
+      'a',
+      'aa',
+      'aaa',
+      'C++',
+      'naïve',
+      'Œuvre',
+      'Σ',
+      'ς',
+      '!',
+      '.',
+      ',',
+      '[[x]]',
+      '`code`',
+      '😀',
+      '\u{10000}',
+      '\t',
+      'src/lib',
+    ];
+    for (let iteration = 0; iteration < 400; iteration += 1) {
+      const termCount = 3 + Math.floor(next() * 6);
+      const terms = new Set<string>();
+      while (terms.size < termCount) {
+        terms.add(pick(TITLE_POOL));
+      }
+      const termList = [...terms].map((title) => ({ term: title, title }));
+      // One alias pair exercising term≠title mapping on some iterations.
+      if (next() < 0.3) {
+        termList.push({ term: 'coffeehouse', title: 'Café' });
+      }
+      let body = '';
+      const tokenCount = 20 + Math.floor(next() * 80);
+      for (let k = 0; k < tokenCount; k += 1) {
+        body += pick(TOKENS);
+        body += next() < 0.7 ? ' ' : '';
+      }
+      const ignoreAccents = iteration % 2 === 0;
+      const actual = findTitleMatches(body, termList, {
+        ignoreAccents,
+        skipSelfReferences: false,
+      });
+      const expected = oracleMatches(body, termList, ignoreAccents);
+      expect(actual).toEqual(expected);
+    }
+  });
+
+  it('keeps foldedTerm length equal to normalizedLength', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'ſtop', title: 'ſtop' },
+        { term: 'İstanbul', title: 'İstanbul' },
+        { term: 'Œuvre', title: 'Œuvre' },
+        { term: '机器学习', title: '机器学习' },
+      ],
+      { ignoreAccents: true }
+    );
+    for (const pattern of prepared.patterns) {
+      expect(pattern.foldedTerm.length).toBe(pattern.normalizedLength);
+    }
   });
 });
