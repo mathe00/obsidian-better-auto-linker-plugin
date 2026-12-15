@@ -183,6 +183,77 @@ describe('processNoteContent', () => {
     expect(off.content).toBe('see [[Café]] and the [[Café|cafe]] again');
   });
 
+  it('ignores links in indented tilde fences for first-occurrence (judge R1 D1)', () => {
+    const result = processNoteContent({
+      content: '  ~~~\n[[Café]] in indented fence\n  ~~~\nplain cafe here',
+      entries: INDEX,
+      settings: {
+        ...createDefaultSettings(),
+        firstOccurrenceOnly: true,
+      },
+    });
+    expect(result.content).toBe(
+      '  ~~~\n[[Café]] in indented fence\n  ~~~\nplain [[Café|cafe]] here'
+    );
+  });
+
+  it('counts angle-bracket markdown destinations, never partial space targets (judge R1 D2)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Tea', path: 'Tea.md' },
+      { title: 'Tea House', path: 'Places/Tea House.md' },
+    ];
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    // Valid <…> destination to Tea House suppresses Tea House mentions.
+    const angled = processNoteContent({
+      content: '[see](<Places/Tea House.md>) and Tea House again',
+      entries,
+      settings,
+    });
+    expect(angled.changed).toBe(false);
+    // Unencoded space target is not a valid link: no bogus 'tea' key,
+    // the legitimate first Tea mention still links.
+    const spaced = processNoteContent({
+      content: '[see](Places/Tea House.md) and Tea here',
+      entries,
+      settings,
+    });
+    expect(spaced.linksCreated).toBe(1);
+    expect(spaced.content).toBe('[see](Places/Tea House.md) and [[Tea]] here');
+  });
+
+  it('counts alias-target links and spares other-copy mentions (judge R1 D3)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    // [[coffeehouse]] resolves to Café via its frontmatter alias.
+    const aliased = processNoteContent({
+      content: 'see [[coffeehouse]] and the coffeehouse again',
+      entries: [
+        { title: 'Café', path: 'Places/Café.md', aliases: ['coffeehouse'] },
+      ],
+      settings: { ...settings, includeAliases: true },
+    });
+    expect(aliased.changed).toBe(false);
+    // A link to B/Café does not suppress a mention resolving to A/Café.
+    const entries: NoteIndexEntry[] = [
+      { title: 'Café', path: 'A/Café.md' },
+      { title: 'Café', path: 'B/Café.md' },
+    ];
+    const otherCopy = processNoteContent({
+      content: 'see [[B/Café]] and the cafe again',
+      entries,
+      settings,
+      sourcePath: 'A/Note.md',
+    });
+    expect(otherCopy.content).toBe(
+      'see [[B/Café]] and the [[A/Café|cafe]] again'
+    );
+  });
+
   it('counts an existing section link as the first occurrence (S1)', () => {
     const entries: NoteIndexEntry[] = [
       { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
