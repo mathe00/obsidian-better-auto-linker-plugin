@@ -435,6 +435,16 @@ describe('processNoteContent', () => {
     });
     expect(performance.now() - startAngle).toBeLessThan(2500);
     expect(nestedAngle.content).toContain('[[Café|cafe]]');
+    // HTML-tag flood with no '>' anywhere (judge R6 R6A-01): the tag
+    // scanner must not rescan to end-of-line per '<'.
+    const startHtml = performance.now();
+    const htmlFlood = processNoteContent({
+      content: '<a '.repeat(16_000) + 'cafe here',
+      entries: INDEX,
+      settings: createDefaultSettings(),
+    });
+    expect(performance.now() - startHtml).toBeLessThan(2500);
+    expect(htmlFlood.content).toContain('[[Café|cafe]]');
   });
 
   it('covers linear-scan edge branches for existing links (coverage)', () => {

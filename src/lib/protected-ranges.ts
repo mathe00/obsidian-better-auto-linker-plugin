@@ -304,14 +304,46 @@ function obsidianCommentRanges(text: string): TextRange[] {
   return toggleDelimitedRanges(text, '%%', '%%');
 }
 
-/** HTML tags including attributes: `<span title="…">`, `</div>`, `<!DOCTYPE …>`. */
+/**
+ * HTML tags including attributes: `<span title="…">`, `</div>`, `<!DOCTYPE …>`.
+ * Cursor scan (judge R6 R6A-01): the equivalent regex rescans to
+ * end-of-line for every `<letter` with no `>` on the line - quadratic
+ * on crafted single-line floods. A letter (or `/`, `!` before it) is
+ * required so prose comparisons such as `a < b > c` are not mistaken
+ * for tags; a failed attempt skips to end-of-line because no later
+ * `<` on that line can close either.
+ */
 function htmlTagRanges(text: string): TextRange[] {
-  // A letter (or `/` after `<`) is required so prose comparisons such as
-  // `a < b > c` are not mistaken for tags.
-  return collectPatternRanges(
-    text,
-    /<\/?[a-zA-Z][^\n>]*>|<![a-zA-Z][^\n>]*>/gu
-  );
+  const ranges: TextRange[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const open = text.indexOf('<', cursor);
+    if (open === -1) {
+      break;
+    }
+    let at = open + 1;
+    if (text[at] === '!') {
+      at += 1;
+    } else if (text[at] === '/') {
+      at += 1;
+    }
+    const first = text[at] ?? '';
+    if (!/[a-zA-Z]/u.test(first)) {
+      cursor = open + 1;
+      continue;
+    }
+    let scan = at + 1;
+    while (scan < text.length && text[scan] !== '\n' && text[scan] !== '>') {
+      scan += 1;
+    }
+    if (text[scan] !== '>') {
+      cursor = scan + 1;
+      continue;
+    }
+    ranges.push({ start: open, end: scan + 1 });
+    cursor = scan + 1;
+  }
+  return ranges;
 }
 
 /**
@@ -468,16 +500,12 @@ function referenceLinkRanges(text: string): TextRange[] {
     const newlineAt = text.indexOf('\n', lineStart);
     const lineEnd = newlineAt === -1 ? text.length : newlineAt;
     let at = lineStart;
-    let indent = 0;
-    while (
-      at < lineEnd &&
-      (text[at] === ' ' || text[at] === '\t') &&
-      indent < 3
-    ) {
+    let column = 0;
+    while (at < lineEnd && (text[at] === ' ' || text[at] === '\t')) {
+      column += text[at] === '\t' ? 4 - (column % 4) : 1;
       at += 1;
-      indent += 1;
     }
-    if (text[at] === '[' && text[at + 1] !== '^') {
+    if (column <= 3 && text[at] === '[' && text[at + 1] !== '^') {
       const close = balancedLabelEnd(text, at);
       if (close !== -1 && close > at + 1 && text[close + 1] === ':') {
         definitionRanges.push({ start: lineStart, end: lineEnd });
@@ -507,13 +535,34 @@ function inlineMathRanges(text: string): TextRange[] {
  * indented continuation line of a paragraph is prose, not code, and
  * stays linkable - the conservative CommonMark reading.
  */
+/**
+ * Leading indent width in columns (CommonMark tab stops: a tab
+ * advances to the next multiple of 4). Shared by the definition
+ * scan (≤3 columns) and indented code (≥4 columns) so space/tab
+ * mixes classify consistently (judge R6 T-seam: char-counting both
+ * sides left `   \t` lines in neither scanner).
+ */
+function indentColumns(lineText: string): number {
+  let column = 0;
+  for (const ch of lineText) {
+    if (ch === ' ') {
+      column += 1;
+    } else if (ch === '\t') {
+      column += 4 - (column % 4);
+    } else {
+      break;
+    }
+  }
+  return column;
+}
+
 function indentedCodeRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
   let previousIsBlankOrStart = true;
   let previousWasIndentedCode = false;
   for (const line of iterateLines(text)) {
     const isBlank = line.text.trim() === '';
-    const isIndented = /^(?:\t| {4})/u.test(line.text);
+    const isIndented = indentColumns(line.text) >= 4;
     const protectedHere: boolean =
       isIndented &&
       !isBlank &&

@@ -113,6 +113,22 @@ describe('computeProtectedRanges', () => {
     ).toBe(true);
   });
 
+  it('classifies space+tab indents by column, not chars (judge R6 T-seam)', () => {
+    // 3 spaces + tab = column 4: indented code at document start.
+    const codeSeam = '   \t[Café [x] y]: dest\nplain';
+    expect(isProtected(codeSeam, codeSeam.indexOf('Café'))).toBe(true);
+    const afterBlank = 'intro\n\n   \t[Café [x] y]: dest\nplain';
+    expect(isProtected(afterBlank, afterBlank.indexOf('Café'))).toBe(true);
+    // 1 space + tab = column 4 as well, but a ≤3-column mixed prefix
+    // (e.g. 2 spaces = column 2) still reads as a definition.
+    const definition = '  [Café [x] y]: dest\nplain';
+    expect(isProtected(definition, definition.indexOf('Café'))).toBe(true);
+    // Tab-led continuation line: column 4 > 3, not a definition
+    // (absorbs the R6A-02 asymmetry).
+    const continuation = 'intro\n\t[Café [x] y]: dest\nplain';
+    expect(isProtected(continuation, continuation.indexOf('Café'))).toBe(false);
+  });
+
   it('protects markdown links and images', () => {
     const text = 'a [label](target.md) and ![alt](img.png)';
     expect(isProtected(text, text.indexOf('label'))).toBe(true);
