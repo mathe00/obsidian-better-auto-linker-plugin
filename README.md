@@ -202,6 +202,7 @@ A runnable demo vault lives in [`examples/demo-vault/`](examples/demo-vault/) an
 - **Undo** is session-scoped and size-capped (32 MiB snapshot): oversized runs warn before applying now, but older runs cannot be restored after a restart.
 - **Link-syntax characters** (`[ ] | # ^`) in a note title or heading make it unlinkable in wikilink modes (they cannot be represented safely); markdown links still work via percent-encoding.
 - **Section links** only use headings that exist in exactly one note; common headings like "Introduction" are reported as ambiguous, never guessed.
+- **Deeply nested link labels** (more than 32 levels of brackets inside `[...](...)`) are not recognized as existing links — a deliberate bound keeping the protection scan linear on crafted bracket floods.
 
 ## 🗺️ Roadmap
 

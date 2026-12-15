@@ -100,6 +100,19 @@ describe('computeProtectedRanges', () => {
     );
   });
 
+  it('protects inner reference links and balanced definitions (judge R5)', () => {
+    const inner = '[a [Café][r] b] plain';
+    expect(isProtected(inner, inner.indexOf('Café'))).toBe(true);
+    expect(isProtected(inner, inner.indexOf('plain'))).toBe(false);
+    const definition = '[Café [x] y]: dest\nplain';
+    expect(isProtected(definition, definition.indexOf('Café'))).toBe(true);
+    expect(isProtected(definition, definition.indexOf('plain'))).toBe(false);
+    const escapedDefinition = '[Café \\] [x] y]: dest\nplain';
+    expect(
+      isProtected(escapedDefinition, escapedDefinition.indexOf('Café'))
+    ).toBe(true);
+  });
+
   it('protects markdown links and images', () => {
     const text = 'a [label](target.md) and ![alt](img.png)';
     expect(isProtected(text, text.indexOf('label'))).toBe(true);

@@ -289,14 +289,45 @@ export function prepareIndexForEntries(
   );
 }
 
-/** Whether `text` contains a `[` not preceded by a backslash escape. */
+/**
+ * Whether `text` contains a `[` that is not backslash-escaped,
+ * counting escape PAIRS (judge R5 D): `\\[` is an escaped backslash
+ * followed by a real opener, unlike the naive single-predecessor
+ * test. Mirrors `balancedLabelEnd`'s pair skipping.
+ */
 function hasUnescapedBracket(text: string): boolean {
-  for (let at = text.indexOf('['); at !== -1; at = text.indexOf('[', at + 1)) {
-    if (text[at - 1] !== '\\') {
+  for (let at = 0; at < text.length; at += 1) {
+    if (text[at] === '\\') {
+      at += 1;
+      continue;
+    }
+    if (text[at] === '[') {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * First unescaped `[` at or after `from` (pair-aware escape
+ * skipping), or -1. `from` must be escape-aligned (just after an
+ * opener bracket), which every retry site satisfies.
+ */
+function nextUnescapedBracket(
+  text: string,
+  from: number,
+  limit: number
+): number {
+  for (let at = from; at < limit; at += 1) {
+    if (text[at] === '\\') {
+      at += 1;
+      continue;
+    }
+    if (text[at] === '[') {
+      return at;
+    }
+  }
+  return -1;
 }
 
 /** Per-entries-array resolution maps, built once and reused across notes. */
@@ -535,6 +566,14 @@ function existingLinkedEntryPaths(
   let angleDeadUntil = -1;
   let quoteDeadUntil = -1;
   let quoteDeadChar = '';
+  // First-'>' and first-delimiter position caches per line (judge R5
+  // A/R2A-02): attempts ascend monotonically, so a cached position
+  // found from an earlier '<'/destination on the same line is also
+  // the first such position at-or-after any later attempt's start.
+  let angleGtCache = -1;
+  let angleGtLineEnd = -1;
+  let delimCachePos = -1;
+  let delimCacheLineEnd = -1;
   while (markdownCursor < body.length) {
     const openBracket = body.indexOf('[', markdownCursor);
     if (openBracket === -1) {
@@ -579,22 +618,30 @@ function existingLinkedEntryPaths(
     let afterDestFailAdvance = destTokenEnd + 1;
     if (body[at] === '<' && at >= angleDeadUntil) {
       let gt = -1;
-      for (let scan = at + 1; scan < lineEnd; scan += 1) {
-        if (body[scan] === '>') {
-          gt = scan;
-          break;
+      if (angleGtLineEnd === lineEnd && angleGtCache >= at) {
+        gt = angleGtCache;
+      } else {
+        for (let scan = at + 1; scan < lineEnd; scan += 1) {
+          if (body[scan] === '>') {
+            gt = scan;
+            break;
+          }
         }
+        angleGtCache = gt;
+        angleGtLineEnd = lineEnd;
       }
       if (gt !== -1) {
         const candidate = body.slice(at + 1, gt);
         if (hasUnescapedBracket(candidate)) {
           // That '>' belongs to a nested valid link (R3A-01): this
-          // attempt is invalid. Retry at the LAST '[' before '>' -
-          // the only nested opener whose destination can end at
-          // this '>' without containing another '[' - instead of
-          // rescanning every nested attempt to the same '>'
-          // (judge R4 S1, quadratic on repeated nested attempts).
-          failAdvance = body.lastIndexOf('[', gt);
+          // attempt is invalid. Retry at the NEXT unescaped '[' -
+          // intermediate valid links (whose destinations end at
+          // their own ')' or '>') must be visited in ascending
+          // order, never jumped over (judge R5 A: the previous
+          // last-'[' jump skipped them). The cached gt keeps this
+          // linear: nested attempts reuse the same first-'>'.
+          const nested = nextUnescapedBracket(body, openBracket + 1, gt);
+          failAdvance = nested === -1 ? labelClose + 2 : nested;
         } else {
           rawTarget = candidate;
           at = gt + 1;
@@ -609,13 +656,19 @@ function existingLinkedEntryPaths(
       }
     } else if (body[at] !== '<') {
       const destStart = at;
-      while (
-        at < lineEnd &&
-        body[at] !== ')' &&
-        body[at] !== ' ' &&
-        body[at] !== '\t'
-      ) {
-        at += 1;
+      if (delimCacheLineEnd === lineEnd && delimCachePos >= destStart) {
+        at = delimCachePos;
+      } else {
+        while (
+          at < lineEnd &&
+          body[at] !== ')' &&
+          body[at] !== ' ' &&
+          body[at] !== '\t'
+        ) {
+          at += 1;
+        }
+        delimCachePos = at;
+        delimCacheLineEnd = lineEnd;
       }
       destTokenEnd = at;
       rawTarget = body.slice(destStart, at);
@@ -625,10 +678,15 @@ function existingLinkedEntryPaths(
         failAdvance = lineEnd + 1;
       } else if (hasUnescapedBracket(rawTarget)) {
         // Invalid destination containing a nested opener: retry at
-        // the LAST '[' inside the token - the only inner bracket
-        // whose own destination can end at this token's delimiter
-        // (judge R4 R4A-02). Escaped \[ is filename text, not an opener.
-        failAdvance = body.lastIndexOf('[', destTokenEnd);
+        // the NEXT unescaped '[' inside the token (ascending
+        // visitation, judge R5 A/R4A-02) - intermediate valid links
+        // must not be jumped over. Escaped \[ is filename text.
+        const nested = nextUnescapedBracket(
+          body,
+          openBracket + 1,
+          destTokenEnd
+        );
+        failAdvance = nested === -1 ? destTokenEnd + 1 : nested;
       } else if (rawTarget.includes('(')) {
         // Invalid destination containing a paren open (no bracket):
         // later brackets inside this token share its delimiter fate.

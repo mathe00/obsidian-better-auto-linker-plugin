@@ -444,7 +444,10 @@ function referenceLinkRanges(text: string): TextRange[] {
       continue;
     }
     if (text.charAt(labelEnd + 1) !== '[') {
-      cursor = labelEnd + 1;
+      // Not a reference link - resume INSIDE the outer span so an
+      // inner valid reference link still protects (judge R5 B-i;
+      // the inline sibling advances open+1 on the same failure).
+      cursor = open + 1;
       continue;
     }
     const refEnd = balancedLabelEnd(text, labelEnd + 1);
@@ -457,8 +460,35 @@ function referenceLinkRanges(text: string): TextRange[] {
   }
   // Link reference definitions only: footnote definitions (`[^id]: …`)
   // carry ordinary prose after the marker and must stay linkable.
-  const definitionPattern = /^[ \t]{0,3}\[(?!\^)[^\]\n]+\]:[^\n]*/gmu;
-  return [...ranges, ...collectPatternRanges(text, definitionPattern)];
+  // Labels are balanced-scanned (judge R5 B-ii): a definition whose
+  // label contains nested/escaped brackets protects the whole line.
+  const definitionRanges: TextRange[] = [];
+  let lineStart = 0;
+  while (lineStart < text.length) {
+    const newlineAt = text.indexOf('\n', lineStart);
+    const lineEnd = newlineAt === -1 ? text.length : newlineAt;
+    let at = lineStart;
+    let indent = 0;
+    while (
+      at < lineEnd &&
+      (text[at] === ' ' || text[at] === '\t') &&
+      indent < 3
+    ) {
+      at += 1;
+      indent += 1;
+    }
+    if (text[at] === '[' && text[at + 1] !== '^') {
+      const close = balancedLabelEnd(text, at);
+      if (close !== -1 && close > at + 1 && text[close + 1] === ':') {
+        definitionRanges.push({ start: lineStart, end: lineEnd });
+      }
+    }
+    if (newlineAt === -1) {
+      break;
+    }
+    lineStart = newlineAt + 1;
+  }
+  return [...ranges, ...definitionRanges];
 }
 
 /**

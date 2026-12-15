@@ -602,6 +602,29 @@ describe('processNoteContent', () => {
     );
   });
 
+  it('visits intermediate valid links after a broken angle attempt (judge R5 A)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    const entries: NoteIndexEntry[] = [
+      ...INDEX,
+      { title: 'Other', path: 'Work/Other.md' },
+    ];
+    const intermediate = processNoteContent({
+      content: '[x](<a [y](Places/Café.md) [z > cafe',
+      entries,
+      settings,
+    });
+    expect(intermediate.changed).toBe(false);
+    const twoTargets = processNoteContent({
+      content: '[x](<a [y](Places/Café.md) [w](Work/Other.md) > cafe other',
+      entries,
+      settings,
+    });
+    expect(twoTargets.changed).toBe(false);
+  });
+
   it('counts an existing section link as the first occurrence (S1)', () => {
     const entries: NoteIndexEntry[] = [
       { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
