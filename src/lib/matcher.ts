@@ -393,7 +393,7 @@ export function prepareTitleIndex(
   const minimum = options.minimumTitleLength ?? 1;
   const ignoredKeys = new Set(
     (options.ignoredTitles ?? []).map((title) =>
-      termKey(title, options.ignoreAccents)
+      foldLayerText(termKey(title, options.ignoreAccents))
     )
   );
   const claimedTitleByKey = new Map<string, string>();
@@ -437,7 +437,12 @@ export function prepareTitleIndex(
     ) {
       return undefined;
     }
-    const key = normalized.toLowerCase();
+    // Admission key uses the same simple-case folding the automaton
+    // searches with (judge R1 D8): ſetup and setup are ONE key here,
+    // so fold-colliding spellings hit first-claimant + ambiguity
+    // reporting instead of both being admitted under distinct
+    // toLowerCase keys and silently resolving by sort order.
+    const key = foldLayerText(normalized);
     // Minimum length counts code points of the ORIGINAL term (NFC, so
     // composed/decomposed spellings agree): folding ß→ss must not let a
     // one-character title pass a minimum of 2.
@@ -496,7 +501,7 @@ export function prepareTitleIndex(
       term,
       title,
       key,
-      titleKey: termKey(title, options.ignoreAccents),
+      titleKey: foldLayerText(termKey(title, options.ignoreAccents)),
       normalizedLength: normalized.length,
       spaceless,
       foldedTerm: foldLayerText(normalized),
@@ -558,7 +563,7 @@ export function findTitleMatches(
 
   const selfKey =
     options.skipSelfReferences && options.selfTitle !== undefined
-      ? termKey(options.selfTitle, options.ignoreAccents)
+      ? foldLayerText(termKey(options.selfTitle, options.ignoreAccents))
       : undefined;
 
   const candidates: TitleMatch[] = [];

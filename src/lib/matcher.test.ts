@@ -394,6 +394,30 @@ describe('Aho-Corasick parity vs regex oracle', () => {
     );
   }
 
+  // Oracle mirror of production simple-case folding (matcher.ts
+  // foldCodePoint): admission keys fold ſ/ς/µ, so fold-colliding
+  // terms claim one key (judge R1 D8) in oracle and engine alike;
+  // the parity under test is AC scanning vs regex scanning, not the
+  // admission policy (pinned separately by the D8 cases above).
+  function oracleFold(text: string): string {
+    let folded = '';
+    for (const codePoint of text) {
+      if (codePoint === 'ſ') {
+        folded += 's';
+      } else if (codePoint === 'ς') {
+        folded += 'σ';
+      } else if (codePoint === 'µ') {
+        folded += 'μ';
+      } else if (codePoint === 'İ') {
+        folded += 'İ';
+      } else {
+        const lowered = codePoint.toLowerCase();
+        folded += lowered.length === codePoint.length ? lowered : codePoint;
+      }
+    }
+    return folded;
+  }
+
   function oracleMatches(
     body: string,
     terms: ReadonlyArray<{ term: string; title: string }>,
@@ -418,7 +442,7 @@ describe('Aho-Corasick parity vs regex oracle', () => {
       if (normalized.trim() === '') {
         continue;
       }
-      const key = normalized.toLowerCase();
+      const key = oracleFold(normalized);
       if (claimed.has(key)) {
         continue;
       }
@@ -629,6 +653,25 @@ describe('section terms (H2)', () => {
     const matches = findTitleMatches('the setup part', prepared, SETTINGS_BASE);
     expect(matches).toHaveLength(1);
     expect(matches[0]?.ownerPath).toBe('A/Index.md');
+  });
+
+  it('resolves fold collisions by first claimant with ambiguity reported (judge R1 D8)', () => {
+    const prepared = prepareTitleIndex(
+      [
+        { term: 'ſetup', title: 'LongTitle' },
+        { term: 'setup', title: 'ShortTitle' },
+      ],
+      { ignoreAccents: true }
+    );
+    expect(prepared.ambiguousTerms).toEqual(['setup']);
+    expect(prepared.patterns).toHaveLength(1);
+    const matches = findTitleMatches(
+      'the setup stuff',
+      prepared,
+      SETTINGS_BASE
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.title).toBe('LongTitle');
   });
 
   it('drops headings shared by several notes and counts them (unique-only)', () => {
