@@ -134,6 +134,71 @@ describe('processNoteContent', () => {
     expect(result.changed).toBe(false);
   });
 
+  it('counts existing links as the first occurrence (S1)', () => {
+    const settings = {
+      ...createDefaultSettings(),
+      firstOccurrenceOnly: true,
+    };
+    // Already linked via wikilink: plain mention stays plain.
+    const wikilinked = processNoteContent({
+      content: 'see [[Café]] and the cafe again',
+      entries: INDEX,
+      settings,
+    });
+    expect(wikilinked.changed).toBe(false);
+    // Already linked via an alias wikilink.
+    const aliased = processNoteContent({
+      content: 'see [[Café|coffeehouse]] and the cafe again',
+      entries: INDEX,
+      settings,
+    });
+    expect(aliased.changed).toBe(false);
+    // Already linked via a percent-encoded markdown target.
+    const markdown = processNoteContent({
+      content: 'see [the place](Places/Caf%C3%A9.md) and the cafe again',
+      entries: INDEX,
+      settings,
+    });
+    expect(markdown.changed).toBe(false);
+    // A link inside a code fence teaches nothing: plain mention links.
+    const inCode = processNoteContent({
+      content: '```\n[[Café]]\n```\nthe cafe again',
+      entries: INDEX,
+      settings,
+    });
+    expect(inCode.content).toBe('```\n[[Café]]\n```\nthe [[Café|cafe]] again');
+    // An existing link to a DIFFERENT title does not block this one.
+    const other = processNoteContent({
+      content: 'see [[Project X]] and the cafe',
+      entries: INDEX,
+      settings,
+    });
+    expect(other.content).toBe('see [[Project X]] and the [[Café|cafe]]');
+    // Without the setting, existing links do not suppress anything.
+    const off = processNoteContent({
+      content: 'see [[Café]] and the cafe again',
+      entries: INDEX,
+      settings: createDefaultSettings(),
+    });
+    expect(off.content).toBe('see [[Café]] and the [[Café|cafe]] again');
+  });
+
+  it('counts an existing section link as the first occurrence (S1)', () => {
+    const entries: NoteIndexEntry[] = [
+      { title: 'Project', path: 'Work/Project.md', headings: ['Setup'] },
+    ];
+    const result = processNoteContent({
+      content: 'see [[Project#Setup|setup]] and the setup again',
+      entries,
+      settings: {
+        ...createDefaultSettings(),
+        firstOccurrenceOnly: true,
+        includeSectionLinks: true,
+      },
+    });
+    expect(result.changed).toBe(false);
+  });
+
   it('links learned aliases to the canonical title by default (H1)', () => {
     const entries: NoteIndexEntry[] = [
       {

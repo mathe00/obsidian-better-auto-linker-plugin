@@ -5,10 +5,12 @@
  */
 
 import { splitFrontmatter } from './text';
+import { computeProtectedRanges } from './protected-ranges';
 import {
   findTitleMatches,
   prepareTitleIndex,
   surfaceKey,
+  termKey,
   type MatchOptions,
   type PreparedTitleIndex,
   type PrepareIndexOptions,
@@ -271,6 +273,56 @@ export function prepareIndexForEntries(
   );
 }
 
+/**
+ * Normalized keys of titles the body ALREADY links to (roadmap S1,
+ * Heading Linker semantics): with `firstOccurrenceOnly`, an existing
+ * link counts as the first occurrence, so plain mentions of that
+ * title stay plain. Scans wikilink/embed and markdown targets,
+ * reduces each to its note basename (fragment/extension stripped,
+ * markdown targets percent-decoded), and ignores matches inside
+ * code ranges - a link shown in a code sample teaches nothing.
+ */
+function existingLinkedTitleKeys(
+  body: string,
+  ignoreAccents: boolean
+): Set<string> {
+  const codeRanges = computeProtectedRanges(body).filter((range) => {
+    const head = body.slice(range.start, range.start + 3);
+    return (
+      head.startsWith('```') || head.startsWith('~~~') || head.startsWith('`')
+    );
+  });
+  const inCode = (position: number): boolean =>
+    codeRanges.some((range) => position >= range.start && position < range.end);
+  const keys = new Set<string>();
+  const addTarget = (rawTarget: string): void => {
+    const withoutFragment = rawTarget.split('#')[0] ?? rawTarget;
+    let decoded = withoutFragment;
+    try {
+      decoded = decodeURIComponent(withoutFragment);
+    } catch {
+      // Malformed percent-escapes: keep the raw spelling.
+    }
+    const basename = decoded
+      .slice(decoded.lastIndexOf('/') + 1)
+      .replace(/\.md$/iu, '');
+    if (basename !== '') {
+      keys.add(termKey(basename, ignoreAccents));
+    }
+  };
+  for (const match of body.matchAll(/\[\[([^\]\n]+)\]\]/gu)) {
+    if (!inCode(match.index)) {
+      addTarget((match[1] ?? '').split('|')[0] ?? '');
+    }
+  }
+  for (const match of body.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)[^)]*\)/gu)) {
+    if (!inCode(match.index)) {
+      addTarget(match[1] ?? '');
+    }
+  }
+  return keys;
+}
+
 /** Whether the line containing `offset` carries an unescaped `|` (table row). */
 function lineHasUnescapedPipe(body: string, offset: number): boolean {
   const lineStart = body.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
@@ -328,9 +380,20 @@ export function processNoteContent(args: ProcessNoteArgs): ProcessNoteResult {
     );
   }
   if (args.settings.firstOccurrenceOnly) {
+    // An existing link to the title counts as its first occurrence
+    // (S1): plain mentions stay plain once the note already links
+    // there. Self-skip may have removed same-title matches already;
+    // this only ever sees other titles' matches.
+    const alreadyLinked = existingLinkedTitleKeys(
+      body,
+      args.settings.ignoreAccents
+    );
     const seenTitles = new Set<string>();
     matches = matches.filter((match) => {
-      if (seenTitles.has(match.title)) {
+      if (
+        seenTitles.has(match.title) ||
+        alreadyLinked.has(termKey(match.title, args.settings.ignoreAccents))
+      ) {
         return false;
       }
       seenTitles.add(match.title);
